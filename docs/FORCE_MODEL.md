@@ -96,6 +96,23 @@ SITL side to fit.
 
 ---
 
-### RL-racing agent response (append below)
+### Outcome (resolved)
 
-<!-- your design opinions here -->
+The RL-racing agent implemented force-at-links directly (commits `5cb9cde`..`834d34e`):
+per-rotor `Actuation.rotor_thrust` applied at the USD rotor links, with `body_force` /
+`body_torque` carrying drag / ground / the yaw couple; `QuadrotorPlant` eliminated (the
+inverse-mixer allocation moved into the controller); and an `ArticulationVehicle` `rotor_xy`
+order-assert. All three backends (RL, PD, PX4 SITL) now emit the same `Actuation` through one
+application path.
+
+SITL follow-up done (`f70892b`): `sitl_hover` flies the **real iris USD natively** -- force-
+at-links forms roll/pitch from the iris's own rotor-link geometry + native mass/inertia, so
+the mass/inertia override is **gone**. The order-assert caught a ~2 cm arm-length mismatch
+(PX4 CA_ROTOR `0.1515/0.245` vs the Pegasus USD's measured `~0.137/0.207`); the airframe
+geometry now uses the USD's measured offsets, and the iris holds a clean level hover.
+
+Then (`613196d`): the disarmed iris slid on the single-point soft-ground spring (its massive
+jointed rotors react against a COM-point force), so the spring was replaced with a **real
+PhysX collision pad** under the body link -- the iris now rests dead-still and takes off
+cleanly from the origin. The lumped `Actuation.rotor` / `wrench` paths remain for single-body
+/ effectiveness models.

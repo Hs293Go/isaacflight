@@ -6,8 +6,9 @@ and the motion feeds back as genuine `Imu`/`LocalPosition` -> HIL sensors -- clo
 loop PX4 expects (unlike the synthetic `sitl_smoke`). A command link (udpin:14540) arms
 and commands AUTO.TAKEOFF; the verdict checks the TRUE position climbs.
 
-The vehicle is a single rigid body carrying PX4's none_iris mass/inertia/CA_ROTOR
-geometry, so the SITL controller is correctly tuned and the motor order is identity.
+The vehicle is PX4's own iris USD: force-at-links applies each rotor's thrust at its
+rotor-link, so PhysX forms roll/pitch from the iris's native mass/inertia/arms -- what
+the none_iris gains expect, with no override.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab --group sitl \
         python -m isaacflight.examples.sitl_hover --headless
@@ -19,31 +20,29 @@ import time
 
 from isaaclab.app import AppLauncher
 
-# Fly the iris DYNAMICS on an effectively single rigid body. PegasusSim's iris.usd is a
-# 5-link articulation whose 4 rotor links carry MASS on free joints, so PX4's wrench on
-# the body root leaves them floppy and it tumbles. The racer USD is also 5-link but its
-# rotors are MASSLESS (one rigid body); we override its body mass + inertia to iris.
-_RACER_USD = str(
-    Path(__file__).resolve().parents[4]
-    / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
+# The real iris (PegasusSim). Force-at-links applies each rotor's thrust at its rotor
+# link, so PhysX forms roll/pitch from the iris's OWN arms + native 1.5 kg / inertia --
+# what PX4's none_iris gains expect, so NO override. (The lumped-wrench era needed a
+# single-body racer + a fit; force-at-links removed it; see docs/FORCE_MODEL.md.)
+_IRIS_USD = (
+    "/home/hs293go/python-scripts/PegasusSimulator/extensions/pegasus.simulator/"
+    "pegasus/simulator/assets/Robots/Iris/iris.usd"
 )
 _PX4_DIR = "/home/hs293go/src/PX4-Autopilot"
 
-# PX4 none_iris physical params (read live from iris.usd's `body` link): the SITL rate +
-# position gains are tuned for these, so we impose them on the single rigid body.
-_IRIS_MASS = 1.5  # [kg]
-_IRIS_INERTIA = (0.029125, 0.029125, 0.055225)  # body-link diag Ixx, Iyy, Izz [kg.m^2]
-
-# Iris rotor geometry from PX4 none_iris CA_ROTOR (FRD), mapped to our Quadrotor FLU
-# (rotor_y = -PY). Matching PX4 makes motor_order identity and the mixer/gains line up.
-_IRIS_ROTOR_X = (0.1515, -0.1515, 0.1515, -0.1515)  # FLU forward (= PX4 PX)
-_IRIS_ROTOR_Y = (-0.245, 0.1875, 0.245, -0.1875)  # FLU left (-PX4 PY)
-_IRIS_YAW_SIGNS = (1.0, 1.0, -1.0, -1.0)  # = PX4 CA_ROTOR KM sign
+# Iris rotor geometry: the iris USD's MEASURED rotor-link (x, y) offsets [m], in USD
+# rotor0-3 order (front-right, back-left, front-left, back-right = PX4 CA_ROTOR order ->
+# motor_order identity). PX4 CA_ROTOR assumes ~0.1515/0.245 arms; the USD's are ~2 cm
+# shorter, and force-at-links uses the USD positions for roll/pitch. Used for the yaw
+# couple + the rotor-order assert (must match what the vehicle reads from the links).
+_IRIS_ROTOR_X = (0.1376, -0.125, 0.1383, -0.1245)  # FLU forward
+_IRIS_ROTOR_Y = (-0.2067, 0.2187, 0.2032, -0.222)  # FLU left
+_IRIS_YAW_SIGNS = (1.0, 1.0, -1.0, -1.0)  # PX4 CA_ROTOR KM sign (diagonal-pair spin)
 _IRIS_KAPPA = 0.05  # = PX4 CA_ROTOR KM magnitude
 _IRIS_DRAG = (0.5, 0.3, 0.0)  # PegasusSim iris LinearDrag (FLU body): damp x,y; no z
 
 parser = argparse.ArgumentParser(description="PX4 SITL flies the Isaac drone (HIL)")
-parser.add_argument("--usd", default=_RACER_USD, help="single-body multirotor USD")
+parser.add_argument("--usd", default=_IRIS_USD, help="multirotor USD (default: iris)")
 parser.add_argument("--px4_dir", default=_PX4_DIR)
 parser.add_argument("--steps", type=int, default=4000, help="lockstep steps (16 s)")
 parser.add_argument("--arm_at", type=int, default=1000, help="step to arm + takeoff")
@@ -58,6 +57,8 @@ sim_app = app_launcher.app
 from isaaclab.assets import Articulation, ArticulationCfg  # noqa: E402
 import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext  # noqa: E402
+import omni.usd  # noqa: E402
+from pxr import Gf, Usd, UsdGeom, UsdPhysics  # noqa: E402
 from pymavlink import mavutil  # noqa: E402
 import torch  # noqa: E402
 
@@ -85,10 +86,6 @@ from isaacflight.mavlink.transport import MavutilTransport  # noqa: E402
 from isaacflight.motor import InstantMotor  # noqa: E402
 
 _DT = 0.004  # 250 Hz, PX4's lockstep IMU rate
-# Soft ground (the free-flyer has no collision): a damped spring that pushes up when the
-# craft is below _FLOOR -- rests it on the ground without a state teleport (which spikes
-# the finite-diff IMU and biased the accel estimate / dove it through the floor).
-_FLOOR = 0.1  # ground height [m]; spring/damper are sized from the live mass below
 
 
 def _build_robot(spawn_z: float) -> Articulation:
@@ -113,6 +110,34 @@ def _bind_transport() -> MavutilTransport:
         except OSError:
             time.sleep(2)
     raise RuntimeError("could not bind tcpin:4560")
+
+
+def _add_ground_pad(prim_path: str = "/World/Robot", body_name: str = "body") -> None:
+    """Give the body a thin wide collision pad so it rests on the ground plane.
+
+    The iris USD ships no collider, so without this it free-falls through the ground.
+    A wide pad (vs a point) gives a stable, friction-held rest -- the real-contact fix
+    for the multi-body iris's disarmed slide that a single-point soft spring caused.
+    Parented under the body link so it rides with the rigid body; invisible (collision).
+    """
+    stage = omni.usd.get_context().get_stage()
+    body = next(
+        (
+            p
+            for p in Usd.PrimRange(stage.GetPrimAtPath(prim_path))
+            if p.GetName() == body_name and p.HasAPI(UsdPhysics.RigidBodyAPI)
+        ),
+        None,
+    )
+    if body is None:
+        raise RuntimeError(f"no rigid body '{body_name}' under {prim_path}")
+    pad = UsdGeom.Cube.Define(stage, body.GetPath().AppendChild("ground_pad"))
+    pad.GetSizeAttr().Set(1.0)
+    xf = UsdGeom.Xformable(pad.GetPrim())
+    xf.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, -0.05))  # at the body's underside
+    xf.AddScaleOp().Set(Gf.Vec3f(0.3, 0.3, 0.02))  # 0.3 x 0.3 x 0.02 m landing pad
+    UsdPhysics.CollisionAPI.Apply(pad.GetPrim())
+    UsdGeom.Imageable(pad.GetPrim()).MakeInvisible()
 
 
 # The craft is driven ENTIRELY by an external-force wrench. With PhysX's default
@@ -145,25 +170,12 @@ transport = None
 cmd = None
 try:
     robot = _build_robot(spawn_z=0.15)  # near ground -> PX4 takes off
+    _add_ground_pad()  # real collider: the iris rests on the ground (no soft spring)
     sim.reset()
     n = robot.num_instances
-    pv = robot.root_physx_view
-    # Override the racer body's mass + inertia to PX4 none_iris's so the rate gains are
-    # tuned. WORKAROUND for the lumped-wrench model: a body-root wrench can't drive a
-    # multi-body USD's rotor links (so the real iris won't fly). docs/FORCE_MODEL.md has
-    # the force-at-links fix that drops this override.
-    idx = torch.arange(n, dtype=torch.int, device="cpu")  # physx mass/inertia: CPU-side
-    native_mass = float(pv.get_masses().sum(dim=-1)[0])
-    masses = pv.get_masses()  # (n, num_bodies), CPU
-    masses[:, 0] = _IRIS_MASS
-    pv.set_masses(masses, idx)
-    inert = pv.get_inertias()  # (n, num_bodies, 9) col-major; set the diagonal
-    ixx, iyy, izz = _IRIS_INERTIA
-    inert[:, 0] = torch.tensor(
-        [ixx, 0, 0, 0, iyy, 0, 0, 0, izz], device=inert.device, dtype=inert.dtype
-    )
-    pv.set_inertias(inert, idx)
-    mass = float(pv.get_masses().sum(dim=-1)[0])
+    # The iris USD has none_iris's native mass + inertia -- no override; force-at-links
+    # forms roll/pitch from the USD's own rotor links (docs/FORCE_MODEL.md).
+    mass = float(robot.root_physx_view.get_masses().sum(dim=-1)[0])
     # Hover at PX4 throttle ~0.5 (MPC_THR_HOVER): 4 * 0.5 * max = m*g -> max = m*g/2.
     max_thrust = mass * 9.81 / 2.0
     quad = Quadrotor(
@@ -173,15 +185,15 @@ try:
         kappa=_IRIS_KAPPA,
         motor=InstantMotor(max_thrust),
     ).to(args.device)
-    # Force-at-links forms roll/pitch from the USD rotor-link positions -- here the
-    # racer USD's ~SourceOne offsets, NOT quad's iris geometry. Fine for hover (rates
-    # ~0); for exact iris dynamics switch --usd to the multi-body iris + drop the
-    # mass override (docs/FORCE_MODEL.md), then pass rotor_xy=quad.rotor_offsets.
+    # Force-at-links applies each thrust at its iris USD rotor-link, so PhysX forms
+    # roll/pitch from the iris's own arms. rotor_xy asserts the USD link order matches
+    # our (PX4 CA_ROTOR) geometry -- a silent reorder would scramble roll/pitch/yaw.
     veh = ArticulationVehicle(
         robot,
         env_origins=torch.zeros(n, 3, device=args.device),
         dt=_DT,
         body_name="body",
+        rotor_xy=quad.rotor_offsets,
     )
     # Sensor noise -- enough that PX4 doesn't flag the held (constant) sensors as stale,
     # but small enough for a STABLE height estimate (the 0.5 m default GPS std fails the
@@ -199,7 +211,7 @@ try:
         noise=LocalPositionNoiseConfig(pos_std=(0.05, 0.05, 0.05)),
     )
     log(
-        f"booted: iris-fit mass={mass:.3f} kg (USD native {native_mass:.3f}), "
+        f"booted: iris mass={mass:.3f} kg, "
         f"per-rotor max_thrust={max_thrust:.3f} N (TWR 2)"
     )
 
@@ -221,34 +233,37 @@ try:
     # (render-free) headless path is unchanged.
     render_every = max(1, round(1.0 / _DT / 30.0))  # 250 Hz / 30 ~= 8
     phys_step = [0]
+    # Spin the props (the iris rotor joints are passive): drive each at a rate ~ the
+    # throttle, counter-rotating (yaw_signs). Cosmetic -- the light counter-rotating
+    # rotors net ~no gyroscopic torque, so flight is unchanged; force-at-links applies
+    # the real thrust at the links separately.
+    rotor_joint_ids = robot.find_joints(".*")[0]
+    spin_dir = torch.tensor(_IRIS_YAW_SIGNS[: len(rotor_joint_ids)], device=args.device)
 
     def step_physics() -> None:
-        """Push the wrench, advance PhysX one tick (render decimated), refresh views."""
+        """Spin the props, push the wrench, advance PhysX one tick, refresh views."""
+        if rotor_joint_ids:
+            ctl = backend.last_controls
+            rate = 200.0 * sum(ctl[:4]) / 4.0 if ctl else 0.0  # rad/s ~ mean throttle
+            robot.write_joint_velocity_to_sim(
+                (rate * spin_dir).unsqueeze(0).expand(n, -1), joint_ids=rotor_joint_ids
+            )
         robot.write_data_to_sim()
         phys_step[0] += 1
         sim.step(render=phys_step[0] % render_every == 0)
         robot.update(_DT)
 
     zero3 = torch.zeros(n, 3, device=args.device)
-    ground_k = mass * 9.81 / 0.02  # spring [N/m]: rest at ~2 cm penetration (= weight)
-    ground_c = 2.0 * (ground_k * mass) ** 0.5  # damper: critical for this mass
     drag_coeff = torch.tensor(_IRIS_DRAG, device=args.device)  # body-frame linear drag
 
     def external_wrench(state):
-        """Soft ground (damped spring) + Pegasus iris body-frame linear drag.
+        """Pegasus iris body-frame linear drag (damps the horizontal creep it carries).
 
-        Drag `-diag(dx,dy,dz) @ v_body` damps the horizontal creep (the iris has it, we
-        didn't). Ground spring pushes up below `_FLOOR`. Both body-frame.
+        `-diag(dx,dy,dz) @ v_body`; the ground is now a real collider, not a force.
         """
-        z = state.position[:, 2]
-        vz = state.linear_velocity[:, 2]
         att_inv = so3.quat_conjugate(state.attitude)
         v_body = so3.quat_rotate(att_inv, state.linear_velocity)
-        force = -v_body * drag_coeff  # (n, 3) body-frame drag
-        pen = (_FLOOR - z).clamp_min(0.0)  # penetration depth (0 when above the floor)
-        fz = ((ground_k * pen - ground_c * vz) * (pen > 0)).clamp_min(0.0)
-        force[:, 2] += fz  # ground up (body-z ~ world-up near level)
-        return force, zero3
+        return -v_body * drag_coeff, zero3
 
     runner = Px4LockstepRunner(
         vehicle=veh,
