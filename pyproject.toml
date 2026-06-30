@@ -22,6 +22,11 @@ isaaclab = [
     "isaacsim[all,extscache]==5.1.0.0",
     "isaaclab[all]==2.3.2.post1",
 ]
+# The SITL / autopilot-in-the-loop path (`isaacflight.mavlink` + the LockstepRunner's
+# PX4 backend): pymavlink for the HIL MAVLink protocol. Pure-Python, Isaac-free, opt-in:
+#   uv sync --group sitl
+# The kernel never imports `isaacflight.mavlink`, so it still imports without pymavlink.
+sitl = ["pymavlink>=2.4"]
 
 [build-system]
 requires = ["hatchling"]

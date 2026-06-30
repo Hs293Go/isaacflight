@@ -1,0 +1,362 @@
+"""SITL hover: a real PX4 autopilot flies the Isaac PhysX drone over MAVLink HIL.
+
+The capstone of the SITL track. Boots Isaac, launches PX4, and runs `Px4LockstepRunner`
+over a real `ArticulationVehicle` + `Quadrotor`: PX4's actuator commands drive PhysX,
+and the motion feeds back as genuine `Imu`/`LocalPosition` -> HIL sensors -- closing the
+loop PX4 expects (unlike the synthetic `sitl_smoke`). A command link (udpin:14540) arms
+and commands AUTO.TAKEOFF; the verdict checks the TRUE position climbs.
+
+The vehicle is a single rigid body carrying PX4's none_iris mass/inertia/CA_ROTOR
+geometry, so the SITL controller is correctly tuned and the motor order is identity.
+
+    env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab --group sitl \
+        python -m isaacflight.examples.sitl_hover --headless
+"""
+
+import argparse
+from pathlib import Path
+import time
+
+from isaaclab.app import AppLauncher
+
+# Fly the iris DYNAMICS on an effectively single rigid body. PegasusSim's iris.usd is a
+# 5-link articulation whose 4 rotor links carry MASS on free joints, so PX4's wrench on
+# the body root leaves them floppy and it tumbles. The racer USD is also 5-link but its
+# rotors are MASSLESS (one rigid body); we override its body mass + inertia to iris.
+_RACER_USD = str(
+    Path(__file__).resolve().parents[4]
+    / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
+)
+_PX4_DIR = "/home/hs293go/src/PX4-Autopilot"
+
+# PX4 none_iris physical params (read live from iris.usd's `body` link): the SITL rate +
+# position gains are tuned for these, so we impose them on the single rigid body.
+_IRIS_MASS = 1.5  # [kg]
+_IRIS_INERTIA = (0.029125, 0.029125, 0.055225)  # body-link diag Ixx, Iyy, Izz [kg.m^2]
+
+# Iris rotor geometry from PX4 none_iris CA_ROTOR (FRD), mapped to our Quadrotor FLU
+# (rotor_y = -PY). Matching PX4 makes motor_order identity and the mixer/gains line up.
+_IRIS_ROTOR_X = (0.1515, -0.1515, 0.1515, -0.1515)  # FLU forward (= PX4 PX)
+_IRIS_ROTOR_Y = (-0.245, 0.1875, 0.245, -0.1875)  # FLU left (-PX4 PY)
+_IRIS_YAW_SIGNS = (1.0, 1.0, -1.0, -1.0)  # = PX4 CA_ROTOR KM sign
+_IRIS_KAPPA = 0.05  # = PX4 CA_ROTOR KM magnitude
+_IRIS_DRAG = (0.5, 0.3, 0.0)  # PegasusSim iris LinearDrag (FLU body): damp x,y; no z
+
+parser = argparse.ArgumentParser(description="PX4 SITL flies the Isaac drone (HIL)")
+parser.add_argument("--usd", default=_RACER_USD, help="single-body multirotor USD")
+parser.add_argument("--px4_dir", default=_PX4_DIR)
+parser.add_argument("--steps", type=int, default=4000, help="lockstep steps (16 s)")
+parser.add_argument("--arm_at", type=int, default=1000, help="step to arm + takeoff")
+parser.add_argument("--out", default="/tmp/isaacflight_sitl_hover.txt")  # noqa: S108
+parser.add_argument("--px4_log", default="/tmp/px4_sitl_hover.log")  # noqa: S108
+AppLauncher.add_app_launcher_args(parser)
+args = parser.parse_args()
+
+app_launcher = AppLauncher(args)
+sim_app = app_launcher.app
+
+from isaaclab.assets import Articulation, ArticulationCfg  # noqa: E402
+import isaaclab.sim as sim_utils  # noqa: E402
+from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext  # noqa: E402
+from pymavlink import mavutil  # noqa: E402
+import torch  # noqa: E402
+
+from isaacflight import (  # noqa: E402
+    Imu,
+    ImuNoiseConfig,
+    LocalPosition,
+    LocalPositionNoiseConfig,
+    Quadrotor,
+    conversions,
+    so3,
+)
+from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
+from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
+from isaacflight.mavlink import px4_commands  # noqa: E402
+from isaacflight.mavlink.hil import GeodeticHome, HilCodec  # noqa: E402
+from isaacflight.mavlink.lockstep import (  # noqa: E402
+    LockstepSession,
+    LockstepTimeoutError,
+)
+from isaacflight.mavlink.px4_backend import Px4Backend  # noqa: E402
+from isaacflight.mavlink.px4_process import Px4Process  # noqa: E402
+from isaacflight.mavlink.runner import Px4LockstepRunner  # noqa: E402
+from isaacflight.mavlink.transport import MavutilTransport  # noqa: E402
+from isaacflight.motor import InstantMotor  # noqa: E402
+
+_DT = 0.004  # 250 Hz, PX4's lockstep IMU rate
+# Soft ground (the free-flyer has no collision): a damped spring that pushes up when the
+# craft is below _FLOOR -- rests it on the ground without a state teleport (which spikes
+# the finite-diff IMU and biased the accel estimate / dove it through the floor).
+_FLOOR = 0.1  # ground height [m]; spring/damper are sized from the live mass below
+
+
+def _build_robot(spawn_z: float) -> Articulation:
+    """Spawn ground, light, and the free-flyer at `spawn_z`; return its Articulation."""
+    cfg = ArticulationCfg(
+        prim_path="/World/Robot",
+        spawn=sim_utils.UsdFileCfg(usd_path=args.usd),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=(0.0, 0.0, spawn_z), joint_pos={}, joint_vel={}
+        ),
+        actuators={},
+    )
+    add_ground_and_lighting()
+    return Articulation(cfg)
+
+
+def _bind_transport() -> MavutilTransport:
+    """Listen on tcpin:4560 (PX4 dials in); retry past a prior run's TIME_WAIT."""
+    for _ in range(45):
+        try:
+            return MavutilTransport("tcpin:localhost:4560")
+        except OSError:
+            time.sleep(2)
+    raise RuntimeError("could not bind tcpin:4560")
+
+
+# The craft is driven ENTIRELY by an external-force wrench. With PhysX's default
+# `enable_external_forces_every_iteration=False`, the force hits only the first solver
+# sub-step -> noisy velocities/accels (PhysX warns of exactly this), which corrupt the
+# IMU accel + GPS velocity and make PX4's vertical loop oscillate. So apply it every
+# iteration + run a velocity iteration (the fix the warning prescribes).
+sim = SimulationContext(
+    SimulationCfg(
+        dt=_DT,
+        device=args.device,
+        physx=PhysxCfg(
+            enable_external_forces_every_iteration=True,
+            min_velocity_iteration_count=1,
+        ),
+    )
+)
+lines = []
+
+
+def log(msg: str) -> None:
+    """Append a line, flush to console, and mirror to the result file incrementally."""
+    lines.append(msg)
+    print(f"[sitl_hover] {msg}", flush=True)
+    Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+px4 = Px4Process(args.px4_dir, model="none_iris")
+transport = None
+cmd = None
+try:
+    robot = _build_robot(spawn_z=0.15)  # near ground -> PX4 takes off
+    sim.reset()
+    n = robot.num_instances
+    pv = robot.root_physx_view
+    # Override the racer body's mass + inertia to PX4 none_iris's so the rate gains are
+    # tuned. WORKAROUND for the lumped-wrench model: a body-root wrench can't drive a
+    # multi-body USD's rotor links (so the real iris won't fly). docs/FORCE_MODEL.md has
+    # the force-at-links fix that drops this override.
+    idx = torch.arange(n, dtype=torch.int, device="cpu")  # physx mass/inertia: CPU-side
+    native_mass = float(pv.get_masses().sum(dim=-1)[0])
+    masses = pv.get_masses()  # (n, num_bodies), CPU
+    masses[:, 0] = _IRIS_MASS
+    pv.set_masses(masses, idx)
+    inert = pv.get_inertias()  # (n, num_bodies, 9) col-major; set the diagonal
+    ixx, iyy, izz = _IRIS_INERTIA
+    inert[:, 0] = torch.tensor(
+        [ixx, 0, 0, 0, iyy, 0, 0, 0, izz], device=inert.device, dtype=inert.dtype
+    )
+    pv.set_inertias(inert, idx)
+    mass = float(pv.get_masses().sum(dim=-1)[0])
+    # Hover at PX4 throttle ~0.5 (MPC_THR_HOVER): 4 * 0.5 * max = m*g -> max = m*g/2.
+    max_thrust = mass * 9.81 / 2.0
+    quad = Quadrotor(
+        rotor_x=_IRIS_ROTOR_X,
+        rotor_y=_IRIS_ROTOR_Y,
+        yaw_signs=_IRIS_YAW_SIGNS,
+        kappa=_IRIS_KAPPA,
+        motor=InstantMotor(max_thrust),
+    ).to(args.device)
+    veh = ArticulationVehicle(
+        robot,
+        env_origins=torch.zeros(n, 3, device=args.device),
+        dt=_DT,
+        body_name="body",
+        plant=quad,
+    )
+    # Sensor noise -- enough that PX4 doesn't flag the held (constant) sensors as stale,
+    # but small enough for a STABLE height estimate (the 0.5 m default GPS std fails the
+    # EKF height check). Zero the IMU TURN-ON bias: a random constant accel/gyro offset
+    # the EKF can't observe at hover -> a steady tilt -> the craft drifts (and varies
+    # run-to-run). White noise stays (it's what keeps the sensors from going "stuck").
+    imu = Imu(
+        num_envs=n,
+        device=args.device,
+        noise=ImuNoiseConfig(gyro_turn_on_bias_sigma=0.0, accel_turn_on_bias_sigma=0.0),
+    )
+    gps = LocalPosition(
+        num_envs=n,
+        device=args.device,
+        noise=LocalPositionNoiseConfig(pos_std=(0.05, 0.05, 0.05)),
+    )
+    log(
+        f"booted: iris-fit mass={mass:.3f} kg (USD native {native_mass:.3f}), "
+        f"per-rotor max_thrust={max_thrust:.3f} N (TWR 2)"
+    )
+
+    transport = _bind_transport()
+    codec = HilCodec()
+    session = LockstepSession(codec, transport, timeout=3.0)
+    home = GeodeticHome()
+    # motor_order is identity: our Quadrotor rotors are defined in PX4's CA_ROTOR order,
+    # so PX4 motor i drives our rotor i directly.
+    backend = Px4Backend(
+        session, codec, home=home, n_rotors=4, dt=_DT, device=args.device
+    )
+    px4.launch(log_path=args.px4_log)
+    cmd = mavutil.mavlink_connection("udpin:localhost:14540")  # arm/takeoff link
+
+    # Decimate rendering to ~30 fps (physics stays 250 Hz). In WINDOWED mode, rendering
+    # every physics step starves the lockstep -> jittery sensor cadence -> slow EKF
+    # convergence/arming. render=False only skips the draw; physics is identical, so the
+    # (render-free) headless path is unchanged.
+    render_every = max(1, round(1.0 / _DT / 30.0))  # 250 Hz / 30 ~= 8
+    phys_step = [0]
+
+    def step_physics() -> None:
+        """Push the wrench, advance PhysX one tick (render decimated), refresh views."""
+        robot.write_data_to_sim()
+        phys_step[0] += 1
+        sim.step(render=phys_step[0] % render_every == 0)
+        robot.update(_DT)
+
+    zero3 = torch.zeros(n, 3, device=args.device)
+    ground_k = mass * 9.81 / 0.02  # spring [N/m]: rest at ~2 cm penetration (= weight)
+    ground_c = 2.0 * (ground_k * mass) ** 0.5  # damper: critical for this mass
+    drag_coeff = torch.tensor(_IRIS_DRAG, device=args.device)  # body-frame linear drag
+
+    def external_wrench(state):
+        """Soft ground (damped spring) + Pegasus iris body-frame linear drag.
+
+        Drag `-diag(dx,dy,dz) @ v_body` damps the horizontal creep (the iris has it, we
+        didn't). Ground spring pushes up below `_FLOOR`. Both body-frame.
+        """
+        z = state.position[:, 2]
+        vz = state.linear_velocity[:, 2]
+        att_inv = so3.quat_conjugate(state.attitude)
+        v_body = so3.quat_rotate(att_inv, state.linear_velocity)
+        force = -v_body * drag_coeff  # (n, 3) body-frame drag
+        pen = (_FLOOR - z).clamp_min(0.0)  # penetration depth (0 when above the floor)
+        fz = ((ground_k * pen - ground_c * vz) * (pen > 0)).clamp_min(0.0)
+        force[:, 2] += fz  # ground up (body-z ~ world-up near level)
+        return force, zero3
+
+    runner = Px4LockstepRunner(
+        vehicle=veh,
+        airframe=quad,
+        sensors=[imu, gps],
+        backend=backend,
+        step_physics=step_physics,
+        dt=_DT,
+        external_wrench=external_wrench,
+    )
+    log(f"waiting for PX4 heartbeat: {runner.start(timeout=30.0)}")
+    cmd.wait_heartbeat(timeout=10)
+    # PX4 SITL defaults to system id 1; fall back to it if no cmd-link heartbeat.
+    tgt_sys = cmd.target_system or 1
+    tgt_comp = cmd.target_component or 1
+    log(f"cmd link: PX4 sys={tgt_sys} comp={tgt_comp}")
+
+    def send_cmd(command, params) -> None:
+        """Send a COMMAND_LONG (`params` is the 7-float list from `px4_commands`)."""
+        cmd.mav.command_long_send(tgt_sys, tgt_comp, command, 0, *params)
+
+    armed = False
+    takeoff_sent = False
+    arm_step = args.steps  # step the craft last armed; takeoff fires ~1 s after
+    max_alt = 0.0
+    px4_alt = 0.0  # PX4's EKF height estimate (up [m]); LOCAL_POSITION_NED is z-down
+    px4_vz = 0.0  # PX4's EKF vertical velocity estimate (up [m/s])
+    acks = []
+    seen_status: set = set()
+    for k in range(args.steps):
+        try:
+            runner.step()
+        except LockstepTimeoutError as e:
+            log(f"step {k}: {e}")
+            break
+        # No state manipulation -- the soft `ground_wrench` (a real force the IMU sees)
+        # rests the craft while disarmed and catches the spin-up dip once armed.
+        z = float(veh.read_state().position[0][2])
+        max_alt = max(max_alt, z)
+
+        while (m := cmd.recv_match(blocking=False)) is not None:
+            mtype = m.get_type()
+            if mtype == "HEARTBEAT":
+                _arm = mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+                now_armed = bool(m.base_mode & _arm)
+                if now_armed and not armed:  # just armed -> start the post-arm wait
+                    arm_step = k
+                if armed and not now_armed:  # disarmed -> re-send takeoff next arm
+                    takeoff_sent = False
+                armed = now_armed
+            elif mtype == "COMMAND_ACK":
+                acks.append((m.command, m.result))
+            elif mtype == "LOCAL_POSITION_NED":  # PX4's EKF estimate (NED -> up)
+                px4_alt = -float(m.z)
+                px4_vz = -float(m.vz)
+            elif mtype == "STATUSTEXT":  # PX4's preflight-failure reasons
+                txt = m.text.strip() if isinstance(m.text, str) else m.text
+                if txt and txt not in seen_status:
+                    seen_status.add(txt)
+                    log(f"STATUS: {txt}")
+
+        if k % 100 == 0:  # present ourselves as a GCS -- PX4 blocks arming with no
+            cmd.mav.heartbeat_send(  # control source (no RC, no GCS heartbeat)
+                mavutil.mavlink.MAV_TYPE_GCS,
+                mavutil.mavlink.MAV_AUTOPILOT_INVALID,
+                0,
+                0,
+                0,
+            )
+
+        # Arm is TEMPORARILY_REJECTED until the EKF settles, so re-issue mode + arm
+        # every 50 steps until it takes; once armed, command the takeoff once.
+        if k >= args.arm_at and not armed and k % 50 == 0:
+            send_cmd(*px4_commands.auto_takeoff_mode())
+            send_cmd(*px4_commands.arm())
+        if armed and not takeoff_sent and k >= arm_step + 25:  # just after arming
+            # NAV_TAKEOFF with the CURRENT lat/lon (not 0,0 null island) + AMSL alt.
+            send_cmd(*px4_commands.nav_takeoff(home, 2.5))
+            takeoff_sent = True
+            log(f"ARMED at k={k} -> takeoff commanded")
+        if k % 250 == 0 and k >= args.arm_at:
+            st = veh.read_state()
+            p = st.position[0].tolist()
+            v = st.linear_velocity[0].tolist()
+            euler = conversions.quat_xyzw_to_euler_xyz(st.attitude[0]).tolist()
+            rpy = [x * 57.3 for x in euler]
+            ctl = backend.last_controls or []
+            thr = [round(c, 2) for c in ctl[:4]]
+            log(
+                f"k={k} armed={armed} "
+                f"pos=({p[0]:+.2f},{p[1]:+.2f},{p[2]:+.2f}) "
+                f"vel=({v[0]:+.2f},{v[1]:+.2f},{v[2]:+.2f}) "
+                f"rpy=({rpy[0]:+.1f},{rpy[1]:+.1f},{rpy[2]:+.1f}) thr={thr} "
+                f"px4=(z{px4_alt:+.2f},vz{px4_vz:+.2f})"  # EKF estimate vs true z/vz
+            )
+
+    ok = max_alt > 0.6
+    log(f"max_alt={max_alt:.2f} armed_seen={armed} acks={acks}")
+    log(f"[{'OK' if ok else 'FAIL'}] PX4-flown takeoff climbed (>0.6 m)={ok}")
+except Exception as e:
+    import traceback
+
+    log("[FAIL] " + repr(e))
+    lines.append(traceback.format_exc())
+    Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+finally:
+    px4.kill()
+    if transport is not None:
+        transport.close()
+    if cmd is not None:
+        cmd.close()
+
+print("\n".join(lines), flush=True)
+sim_app.close()
