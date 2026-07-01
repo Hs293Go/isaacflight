@@ -28,6 +28,26 @@ isaaclab = [
 #   uv sync --group sitl
 # The kernel never imports `isaacflight.mavlink`, so it still imports without pymavlink.
 sitl = ["pymavlink>=2.4"]
+# The documentation site (ProperDocs — the maintained mkdocs-1.x fork — + Material +
+# mkdocstrings). Config is `properdocs.yml`; the mkdocs-* plugins load unchanged (ProperDocs
+# reads the `mkdocs.plugins` entry-point group). Static-analysis autodoc (griffe reads the
+# source AST — it never imports the package), so the docs build needs neither the sim nor
+# torch at run time and stays Isaac-free. Opt-in (note `--inexact`: it ADDS the docs group
+# without pruning the heavy `isaaclab`/`sitl` groups from an already-synced venv — a plain
+# `uv sync --group docs` would uninstall them):
+#   env -u PYTHONPATH uv run --inexact --group docs properdocs serve   # live preview at :8000
+#   env -u PYTHONPATH uv run --inexact --group docs properdocs build   # render to ./site
+docs = [
+    "properdocs>=1.6",
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.27",
+    "mkdocs-gen-files>=0.5",
+    "mkdocs-literate-nav>=0.6",
+    "mkdocs-section-index>=0.3",
+    # The kernel is ABC-shaped (Vehicle/Backend/Sensor/Task contracts → concrete impls);
+    # let the impls inherit their base-class docstrings instead of repeating them.
+    "griffe-inherited-docstrings>=1.0",
+]
 
 [build-system]
 requires = ["hatchling"]
