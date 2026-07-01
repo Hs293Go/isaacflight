@@ -145,6 +145,35 @@ pinned at the 800 cap and reward went strongly positive (+1175 at it 199).
          -> 1.57). Residual ~2x on the mean = survival/eval-protocol (64 vs 256 spawns, the
          IF-vs-IDR PhysX wrapper), not a gross bug. To close it: native-protocol eval (256
          envs) + a wrench parity unit test.
+     (f) **'Classical' is now a FIRST-CLASS IF airframe** (kernel `ClassicalQuadrotor`, not
+         the IDR-coupled transfer one). Stateful counterpart to the linear `Quadrotor`:
+         first-order motor lag (tau), thrust = max_thrust*w^2 (hover at w=0.5 / action 0 at
+         TWR 4), and the OQCRL motor-acceleration reaction torque `i_rotor*dW` on the
+         kappa*thrust yaw. `step` -> body-FLU wrench; the runner applies it and **PhysX
+         integrates the rotation through the real inertia + gyroscopic coupling** -- no
+         kinematic angular-velocity set (the explicit ask). Selectable via
+         `env.plant=linear|classical`; reuses the QuadrotorPlant allocation, the dW term
+         adds in its FRD->FLU sign. Kernel test (52 pass): motor lags (not instant), hover ~
+         m*g at action 0, differential throttle -> nonzero dW yaw. Validated end-to-end at
+         256 envs (boots/steps/LEARNS: ep_len 11->118, reward -13->-10.4 over 40 it, no
+         OOM). Convergence-to-gates VALIDATED: task=race env.plant=classical, 4096x300,
+         model_299 no-wall eval -> mean_gates 4.33, peak 10, reward 217 -- matches/
+         beats the linear TWR-4 (3.98/peak 9-10, reward 208) despite the motor lag
+         (the symmetric hover-at-action-0 likely helps). Classical is fully
+         first-class + trains to the same level. NEXT (assessed): unify linear +
+         classical under one `Motor` abstraction (~30-line refactor; roll our own --
+         isaaclab_contrib's Thruster isn't importable, lacks the i_rotor*dW reaction,
+         and its Multirotor asset competes with IF's vehicle/plant).
+     (g) **DONE -- linear + classical unified under one `Motor` abstraction.** `motor.py`:
+         `Motor` base + `InstantMotor` (linear curve, no reaction) + `LaggedMotor` (lag +
+         the `i_rotor*dW` reaction). ONE `Quadrotor` airframe owns a `Motor` and always
+         returns a wrench via `step`; `ClassicalQuadrotor` removed, the runner no longer
+         branches on `isinstance` (just `quad.step` / `quad.reset`). `Quadrotor.
+         sourceone_racer` -> InstantMotor; `Quadrotor.classical_racer` -> LaggedMotor.
+         Borrowed contrib's asymmetric rise/fall tau (`tau_inc`/`tau_dec`; default symmetric
+         = validated). PARITY: model_299 replays to mean 4.33 / peak 10 on the unified plant
+         -- byte-identical (same reward +0.274) to the pre-refactor ClassicalQuadrotor. 59
+         kernel tests pass.
    THEN, for consistent full laps:
    - **`collide_crash=True`** for IDR parity (gates become walls) — defer until the above
      trains, else it just adds crashes.

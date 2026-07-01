@@ -44,6 +44,7 @@ def make_env_cfg(
     env_cfg.observation_space = _TASK_OBS_DIM[cfg.task]  # must match the chosen task
     env_cfg.collide_crash = cfg.env.collide_crash
     env_cfg.effectiveness = cfg.env.effectiveness
+    env_cfg.plant = cfg.env.plant
     return env_cfg
 
 

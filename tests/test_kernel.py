@@ -10,7 +10,12 @@ import sys
 import torch
 
 import isaacflight
-from isaacflight import Quadrotor, QuadrotorPlant, conversions, so3
+from isaacflight import (
+    Quadrotor,
+    QuadrotorPlant,
+    conversions,
+    so3,
+)
 from isaacflight.state import State
 from isaacflight.tasks import HoverTask, RaceTask
 
@@ -172,17 +177,35 @@ def test_race_task_spawn_behind_random_gate():
     assert torch.allclose(spawn["position"], expected)
 
 
-def test_quadrotor_thrust_curve_and_twr():
-    """Quadrotor: action->thrust on a real curve (no 2:1 cap); a drop-in plant."""
-    quad = Quadrotor.sourceone_racer(max_thrust=4.6)
+def test_quadrotor_linear_motor_and_twr():
+    """Quadrotor + InstantMotor: linear curve, no reaction, ~4:1 TWR; step -> wrench."""
+    quad = Quadrotor.sourceone_racer(max_thrust=4.6)  # InstantMotor
     a = torch.tensor([[-1.0, -1, -1, -1], [1.0, 1, 1, 1], [0.0, 0, 0, 0]])
-    th = quad.action_to_thrust(a)
-    assert torch.allclose(th[0], torch.zeros(4), atol=1e-6)  # -1 -> 0
-    assert torch.allclose(th[1], torch.full((4,), 4.6), atol=1e-6)  # +1 -> max
-    assert torch.allclose(th[2], torch.full((4,), 2.3), atol=1e-6)  # 0 -> half
-    # ~4:1 TWR at the 0.472 kg racer (vs the old 2:1), and configurable via max_thrust
-    assert 3.5 < quad.thrust_to_weight(0.4724) < 4.5
-    # drop-in airframe: inherits the allocation (equal thrust -> pure +z, zero torque)
-    force, torque = quad(torch.ones(2, 4) * 1.157)
+    thrust, reaction = quad._motor.step(a, 0.01)
+    assert reaction is None  # InstantMotor models no dW reaction
+    assert torch.allclose(thrust[0], torch.zeros(4), atol=1e-6)  # -1 -> 0
+    assert torch.allclose(thrust[1], torch.full((4,), 4.6), atol=1e-6)  # +1 -> max
+    assert torch.allclose(thrust[2], torch.full((4,), 2.3), atol=1e-6)  # 0 -> half
+    assert 3.5 < quad.thrust_to_weight(0.4724) < 4.5  # ~4:1 TWR at 0.472 kg
+    # step -> wrench: symmetric command -> pure +z collective, zero torque
+    force, torque = quad.step(torch.zeros(2, 4), 0.01)  # action 0 -> 2.3 N/rotor
     assert torch.allclose(torque, torch.zeros(2, 3), atol=1e-6)
-    assert torch.allclose(force[:, 2], torch.full((2,), 4.628), atol=1e-3)
+    assert torch.allclose(force[:, 2], torch.full((2,), 9.2), atol=1e-3)  # 4 * 2.3
+
+
+def test_quadrotor_classical_motor_lag_and_dw_reaction():
+    """Quadrotor + LaggedMotor: motor lag + the OQCRL dW yaw reaction (one airframe)."""
+    q = Quadrotor.classical_racer(num_envs=2, device="cpu", max_thrust=4.6)
+    dt = 0.01
+    # hover (action 0, w=0.5): collective 4*4.6*0.25 ~ m*g, symmetric -> 0 torque
+    f, t = q.step(torch.zeros(2, 4), dt)
+    assert torch.allclose(f[:, 2], torch.full((2,), 4.6), atol=1e-4)
+    assert torch.allclose(t, torch.zeros(2, 3), atol=1e-5)
+    # full-throttle step: the motor LAGS (w climbs 0.5 -> ~0.67, not instantly to 1.0)
+    q.reset()
+    q.step(torch.ones(2, 4), dt)
+    assert (q._motor._w > 0.5).all() and (q._motor._w < 0.9).all()
+    # differential throttle -> a nonzero dW yaw reaction (PhysX integrates it)
+    q.reset()
+    _, t_yaw = q.step(torch.tensor([[1.0, -1.0, -1.0, 1.0]]).expand(2, 4), dt)
+    assert t_yaw[:, 2].abs().min() > 1e-3

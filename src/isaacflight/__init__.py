@@ -18,6 +18,7 @@ from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
 from isaacflight.control import PDController
 from isaacflight.eskf import Eskf, EskfConfig
+from isaacflight.motor import InstantMotor, LaggedMotor, Motor
 from isaacflight.plant import QuadrotorPlant
 from isaacflight.quadrotor import Quadrotor
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
@@ -44,10 +45,13 @@ __all__ = [
     "Imu",
     "ImuMeasurement",
     "ImuNoiseConfig",
+    "InstantMotor",
+    "LaggedMotor",
     "LocalPosition",
     "LocalPositionMeasurement",
     "LocalPositionNoiseConfig",
     "LockstepRunner",
+    "Motor",
     "PDController",
     "Quadrotor",
     "QuadrotorPlant",

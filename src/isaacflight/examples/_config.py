@@ -33,6 +33,7 @@ class EnvCfg:
     episode_length_s: float = 8.0
     collide_crash: bool = False  # race: gates are kill-planes (IDR parity)
     effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim)
+    plant: str = "linear"  # airframe: "linear" | "classical" (IF motor lag + dW yaw)
 
 
 @dataclass

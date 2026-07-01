@@ -69,6 +69,7 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     spawn_noise: float = 0.3  # uniform +/- box around the init pose [m]
     collide_crash: bool = False  # race: off-window gate-plane crossing is fatal (IDR)
     effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim, path a)
+    plant: str = "linear"  # airframe: "linear" thrust curve | "classical" (motor lag)
 
 
 class LabVectorizedEnv(DirectRLEnv):
@@ -80,8 +81,12 @@ class LabVectorizedEnv(DirectRLEnv):
         """Build the env, then wire the kernel Vehicle / plant / Task over it."""
         super().__init__(cfg, render_mode, **kw)
         dev = self.device
-        # The airframe: rotor geometry + a real thrust curve (deletes the old 2:1 cap).
-        self._quad = Quadrotor.sourceone_racer().to(dev)
+        # One airframe; the motor is the only difference -- InstantMotor (linear) or
+        # LaggedMotor (classical: lag + dW yaw reaction). PhysX integrates the rotation.
+        if cfg.plant == "classical":
+            self._quad = Quadrotor.classical_racer(self.num_envs, dev)
+        else:
+            self._quad = Quadrotor.sourceone_racer().to(dev)
         self._vehicle = ArticulationVehicle(
             self._robot,
             env_origins=self.scene.env_origins,
@@ -137,8 +142,10 @@ class LabVectorizedEnv(DirectRLEnv):
             if hasattr(self._task, "set_motor_state"):  # the REAL motor_w for the obs
                 self._task.set_motor_state(self._eff.motor_state)
             return
-        thrust = self._quad.action_to_thrust(self._actions)
-        self._vehicle.apply_actuation(Actuation(rotor=thrust))
+        # The airframe always returns a wrench (the motor -- instant or lagged -- is the
+        # only difference); PhysX integrates the rotation.
+        force, torque = self._quad.step(self._actions, self.cfg.sim.dt)
+        self._vehicle.apply_actuation(Actuation(wrench=(force, torque)))
 
     def _get_observations(self) -> dict:
         return {"policy": self._task.observation(self._vehicle.read_state())}
@@ -158,6 +165,7 @@ class LabVectorizedEnv(DirectRLEnv):
         super()._reset_idx(env_ids)
         self._task.reset(env_ids)
         self._vehicle.reset(env_ids)
+        self._quad.reset(env_ids)  # no-op for InstantMotor; resets the LaggedMotor
         if self._eff is not None:
             self._eff.reset(env_ids)
         spawn = self._task.initial_state(env_ids)
