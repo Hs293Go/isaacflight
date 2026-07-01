@@ -1,0 +1,104 @@
+# CLAUDE.md
+
+Working directives for **isaacflight** — a torch-native, Isaac-Lab-first framework KERNEL
+for GPU-parallel flight **and** aerial manipulation, distilled from three lineages
+(Pegasus Simulator's Vehicle/Sensor/Backend shape · quadsim's headless cleanup · IDR's
+GPU-parallel DirectRLEnv + batch-native tensor API). Read this before editing. The full
+story + open work is in `docs/HANDOFF.md`.
+
+## Nomenclature (chat only, never in code)
+
+- **IDR** — `isaac-drone-racing`, the sibling MWE at `../isaac-drone-racing`. Source of the
+  validated racer (`racer.usd`, borrowed by the examples), the parity discipline, and the
+  classical-plant wrench allocation `so3`/`plant` reproduce.
+- **quadsim** — fsc's headless pip-packaged Pegasus cleanup (`../fsc_PegasusSimulator`,
+  branch `feature/quadsim`). Source of the `PDController` we ported and the
+  Vehicle/Sensor/Backend shape.
+- **rotation.hpp** — `~/src/hs293math/include/hs293go/rotation.hpp`, the C++ Eigen rotation
+  library `so3.py` is a faithful port of (Ceres exp/log, Shoemake matrix→quat).
+
+## Running anything (read first)
+
+- **Always prefix sim commands with `env -u PYTHONPATH`** — a sourced ROS distro leaks its
+  `PYTHONPATH` into the 3.11 venv and breaks even pytest (`ModuleNotFound: lark`).
+- **Kernel only** (no sim): `env -u PYTHONPATH uv run pytest -q` — the kernel is torch-only.
+- **Full sim** (Isaac Sim 5.1 / Isaac Lab 2.3, cp311) is the opt-in `isaaclab` group:
+  `env -u PYTHONPATH uv sync --group isaaclab` (heavy; isaacsim+isaaclab from the nvidia
+  index). The group needs **numpy<2** — core numpy/scipy stay unpinned so Sim 5.1 governs.
+- **Run an example**:
+  `env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -m isaacflight.examples.pd_hover [--headless]`
+- **Lint**: `uvx ruff@0.9.0 check <files>`; the prek pre-commit hook runs ruff **0.15.12**
+  (88 cols, google docstrings, preview). Keep everything ruff-clean.
+- **Type checker is `ty`** (`ty.toml` + `scripts/gen_isaac_lsp.py` for the `.lsp/` overlay,
+  rebuilt after each `uv sync`). IDE "could not resolve isaaclab/torch" errors are expected
+  noise — the LSP doesn't see the uv venv.
+
+## Sim gotchas (learned the hard way)
+
+- **`print(..., flush=True)` DOES reach the console** under AppLauncher — the "Isaac swallows
+  stdout" belief only applies to buffered stdout on a hard exit and to `carb.log_warn`
+  (which routes to the kit log, *not* stdout). Examples print flushed progress AND mirror the
+  verdict to a result file (`/tmp/isaacflight_*.txt`).
+- **Isaac sometimes hangs on `sim_app.close()`** (slow/never-returning shutdown). For
+  headless verification, run the boot in the **background** and **poll the result file**
+  rather than waiting for a clean exit. First boot is slow (shader warmup); later ones use
+  the warm cache.
+- **The IDE reformats on save** (ruff format), which races the `Edit` tool ("file modified
+  since read"). For multi-edit passes, prefer a one-shot `python` replace script
+  (read→replace→write) over sequential `Edit` calls.
+
+## Architecture — preserve these
+
+- **Three layers, one import direction `examples → lab → kernel`:**
+  - **kernel** (`isaacflight/*.py`): torch + ABCs, **imports without booting the sim**
+    (no `isaaclab` at module load; Isaac types only under `TYPE_CHECKING`). Enforced by
+    `tests/test_kernel.py::test_kernel_imports_without_isaac`. Contracts: `State` (+ frames),
+    `Vehicle`/`Sensor`/`Backend`/`Task`/`Runner` (ABCs), `Actuation`, `QuadrotorPlant`,
+    `PDController`, `HoverTask`, and the math libs `conversions` + `so3`.
+  - **lab** (`isaacflight/lab/`): the concrete isaaclab impls — `ArticulationVehicle`
+    (Vehicle over an Articulation tensor view) and `LabVectorizedEnv` (the kernel composed
+    into a `DirectRLEnv`). These import isaaclab → need a booted app first.
+  - **examples** (`isaacflight/examples/`): runnable demos (`pd_hover`, `smoke`,
+    `smoke_runner`) + `_scene.py` (IDR-style lighting/ground). Not imported by the kernel.
+- **Batch-native everywhere** (leading `num_envs` dim) from line one.
+- **Quaternions are `(x, y, z, w)`** (scipy / Isaac-after-conversion). Isaac articulation
+  quats are `(w, x, y, z)` — convert at the boundary.
+- **`so3` is THE rotation foundation** — a faithful, batch-aware, **branchless** (per-element
+  `torch.where`, vmap-able) port of `rotation.hpp`: Ceres angle-axis↔quat (linear in angle),
+  Shoemake `matrix_to_quat` (the Ceres `RotationMatrixToQuaternion` form), Rodrigues, and
+  **aerospace ZYX** euler↔quat. `conversions.py` (the IDR frame bridge) and `so3` euler are
+  the **same convention** (verified to machine ε: scipy extrinsic-`'xyz'` ≡ intrinsic-ZYX);
+  the quat/matrix is the **active body→world** rotation `v_world = R·v_body`.
+- **Frames:** ENU-FLU is Isaac-native (what the RL runner reads); NED-FRD is the
+  autopilot/SITL boundary. `State` carries ENU-FLU, exposes NED-FRD accessors.
+- **The two-runner split:** `VectorizedRunner` (batched, non-blocking RL over `DirectRLEnv`)
+  vs `LockstepRunner` (single-env, blocking SITL — the MAVLink hang lives only here). They
+  share the Vehicle/State/Sensor/Backend/Actuation data contract. The vectorized case has no
+  `Backend` object — the trainer's policy IS the backend, outside the env.
+- **`PDController` is inertia-aware**: it commands an angular *acceleration* and converts to
+  torque via the body inertia (+ gyroscopic term), so the gains are airframe-independent
+  frequencies. Raw torque gains tuned for one craft blow up a lighter one — don't regress
+  this. `QuadrotorPlant.allocate` is the inverse mixer (wrench→per-rotor thrust) it uses.
+- **The plant is the allocation only** — rotor command→thrust *motor model* is deliberately
+  out of scope (pluggable; adopt Isaac Lab's contrib `Multirotor`/`Thruster`). Dynamics is
+  commodity; the moat is the integration + the aerial-manipulator niche.
+
+## Code quality
+
+- Match surrounding idiom/comment density. Docstrings on public functions; google style.
+- **Axis-insert idiom:** `[..., None]` / `[None, ...]` for the kernel math (numpy/jax-legible,
+  matters for the `conversions` numpy twin in IDR); `.unsqueeze(dim)` only where the inserted
+  axis is interior and naming it aids reading (the Isaac wrench `set_external_force_and_torque`
+  bodies axis).
+- **Cite provenance for physical numbers** — racer mass/inertia are read live from the USD;
+  arm geometry + κ trace to IDR's `racer_env` (SourceOne CAD).
+
+## How to work
+
+- **Commit only when asked.** End commit messages with the `Co-Authored-By` + `Claude-Session`
+  trailers. The user actively curates history (amend/squash in parallel) — describe state, not
+  volatile hashes.
+- **Measure, don't assume; take a position and push back.** Verify the premise (the
+  "convention mismatch" and "Isaac swallows print" were both false on inspection). Flag stale
+  numbers and caveats honestly; never cherry-pick the good rollout.
+- Be concise and scannable.

@@ -38,12 +38,22 @@ class QuadrotorPlant:
         self._ry = torch.as_tensor(rotor_y, dtype=torch.float32)
         self._yaw = torch.as_tensor(yaw_signs, dtype=torch.float32)
         self._kappa = float(kappa)
+        # Forward mixer M: per-rotor thrust -> [Fz, tau_x, tau_y, tau_z] (body FLU);
+        # `allocate` uses its pseudo-inverse (exact for a 4-rotor quad).
+        mix = torch.stack([
+            torch.ones_like(self._rx),
+            self._ry,
+            -self._rx,
+            -self._yaw * self._kappa,
+        ])
+        self._mix_inv = torch.linalg.pinv(mix)  # (n_rotors, 4)
 
     def to(self, device: torch.device | str) -> QuadrotorPlant:
         """Move the geometry buffers to `device` (returns self for chaining)."""
         self._rx = self._rx.to(device)
         self._ry = self._ry.to(device)
         self._yaw = self._yaw.to(device)
+        self._mix_inv = self._mix_inv.to(device)
         return self
 
     def __call__(self, thrust: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -56,6 +66,16 @@ class QuadrotorPlant:
         tz = -(self._yaw * self._kappa * thrust).sum(dim=-1)  # FRD-z -> FLU-z flip
         torque = torch.stack([tx, ty, tz], dim=-1)
         return force, torque
+
+    def allocate(self, thrust: torch.Tensor, torque: torch.Tensor) -> torch.Tensor:
+        """Inverse mixer: (thrust [N], torque (...,3) [Nm]) -> per-rotor thrust (...,n).
+
+        The companion of `__call__` a controller uses: given a body wrench, solve
+        for the per-rotor thrusts (..., n_rotors), clamped non-negative. Exactly inverts
+        `__call__` for a 4-rotor quad.
+        """
+        w = torch.cat([thrust[..., None], torque], dim=-1)  # (..., 4)
+        return (w @ self._mix_inv.T).clamp(min=0.0)
 
     @classmethod
     def sourceone_racer(cls) -> QuadrotorPlant:

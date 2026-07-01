@@ -9,7 +9,7 @@ end-to-end through the kernel contracts -- the keystone before the DirectRLEnv r
 Isaac swallows stdout (carb owns the console), so results go to a file.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -m isaacflight.lab.smoke --headless
+        python -m isaacflight.examples.smoke --headless
 """
 
 import argparse
@@ -41,6 +41,7 @@ from isaaclab.sim import SimulationCfg, SimulationContext  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import Actuation, QuadrotorPlant  # noqa: E402
+from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 
 _DT = 0.01
@@ -57,10 +58,7 @@ def _build_robot() -> Articulation:
         ),
         actuators={},  # 0-DOF: props are nulled fixed-joint links
     )
-    sim_utils.GroundPlaneCfg().func("/World/ground", sim_utils.GroundPlaneCfg())
-    sim_utils.DomeLightCfg(intensity=1500.0).func(
-        "/World/Light", sim_utils.DomeLightCfg(intensity=1500.0)
-    )
+    add_ground_and_lighting()
     return Articulation(cfg)
 
 

@@ -9,7 +9,7 @@ last gate before wiring rsl_rl / skrl for real training.
 Isaac swallows stdout, so results go to a file.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -m isaacflight.lab.smoke_runner --num_envs 16 --headless
+        python -m isaacflight.examples.smoke_runner --num_envs 16 --headless
 """
 
 import argparse

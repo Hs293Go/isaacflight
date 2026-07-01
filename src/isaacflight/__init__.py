@@ -13,12 +13,22 @@ implements them. The eight kernel concepts: sim lifecycle, State + frame convers
 Vehicle=Articulation, Sensor, Backend, Actuation, Task, Runner — all batched.
 """
 
-from isaacflight import conversions
+from isaacflight import conversions, so3
 from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
+from isaacflight.control import PDController
+from isaacflight.eskf import Eskf, EskfConfig
 from isaacflight.plant import QuadrotorPlant
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
-from isaacflight.sensors import Sensor
+from isaacflight.sensors import (
+    Imu,
+    ImuMeasurement,
+    ImuNoiseConfig,
+    LocalPosition,
+    LocalPositionMeasurement,
+    LocalPositionNoiseConfig,
+    Sensor,
+)
 from isaacflight.state import State
 from isaacflight.task import Task
 from isaacflight.tasks import HoverTask
@@ -27,8 +37,17 @@ from isaacflight.vehicle import Vehicle
 __all__ = [
     "Actuation",
     "Backend",
+    "Eskf",
+    "EskfConfig",
     "HoverTask",
+    "Imu",
+    "ImuMeasurement",
+    "ImuNoiseConfig",
+    "LocalPosition",
+    "LocalPositionMeasurement",
+    "LocalPositionNoiseConfig",
     "LockstepRunner",
+    "PDController",
     "QuadrotorPlant",
     "Runner",
     "Sensor",
@@ -37,4 +56,5 @@ __all__ = [
     "VectorizedRunner",
     "Vehicle",
     "conversions",
+    "so3",
 ]

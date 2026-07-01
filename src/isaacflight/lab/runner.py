@@ -14,7 +14,7 @@ batched, non-blocking step(action) machinery. The lockstep/SITL `Backend` round-
 lives only in the `LockstepRunner`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -m isaacflight.lab.smoke_runner --headless   # construct + step check
+        python -m isaacflight.examples.smoke_runner --headless
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from isaacflight import Actuation, QuadrotorPlant
 from isaacflight.lab.vehicle import ArticulationVehicle
 from isaacflight.tasks import HoverTask
 
-# Borrowed free-flyer asset (see lab/smoke.py); isaacflight will vendor its own later.
+# Borrowed free-flyer asset (see examples/smoke.py); vendor our own later.
 _RACER_USD = str(
     Path(__file__).resolve().parents[4]
     / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
@@ -95,7 +95,8 @@ class LabVectorizedEnv(DirectRLEnv):
     def _setup_scene(self):
         self._robot = Articulation(self.cfg.robot)
         self.scene.articulations["robot"] = self._robot
-        sim_utils.GroundPlaneCfg().func("/World/ground", sim_utils.GroundPlaneCfg())
+        ground = sim_utils.GroundPlaneCfg(color=None)  # keep the USD blue grid
+        ground.func("/World/ground", ground)
         self.scene.clone_environments(copy_from_source=False)
         sim_utils.DomeLightCfg(intensity=1500.0, color=(0.8, 0.85, 0.92)).func(
             "/World/Light", sim_utils.DomeLightCfg(intensity=1500.0)
