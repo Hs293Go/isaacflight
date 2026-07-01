@@ -17,16 +17,10 @@ from __future__ import annotations
 
 import torch
 
-from isaacflight.motor import InstantMotor, LaggedMotor, Motor
+from isaacflight.motor import Motor
 
-# SourceOne 5-inch racer geometry (isaac-drone-racing CAD; betaflight motor layout).
-_ARM_X, _ARM_Y = 0.1008, 0.0766  # m, forward / lateral motor offsets
-_SOURCEONE_GEOM = {
-    "rotor_x": (-_ARM_X, _ARM_X, -_ARM_X, _ARM_X),
-    "rotor_y": (-_ARM_Y, -_ARM_Y, _ARM_Y, _ARM_Y),
-    "yaw_signs": (-1.0, 1.0, 1.0, -1.0),
-    "kappa": 0.0157,
-}
+# Airframe geometry is DATA now (conf/airframe/*.yaml -> isaacflight.airframe).
+# This class stays a plain geometry + motor holder; specs build it via build_quadrotor.
 
 
 class Quadrotor:
@@ -102,28 +96,3 @@ class Quadrotor:
     def thrust_to_weight(self, mass: torch.Tensor | float, gravity: float = 9.81):
         """Max thrust-to-weight ratio for `mass` (n_rotors * max_thrust / m*g)."""
         return self._n_rotors * self._motor.max_thrust / (mass * gravity)
-
-    @classmethod
-    def sourceone_racer(cls, max_thrust: float = 4.6) -> Quadrotor:
-        """SourceOne 5-inch racer with the linear (`InstantMotor`) plant, ~4:1 TWR."""
-        return cls(**_SOURCEONE_GEOM, motor=InstantMotor(max_thrust))
-
-    @classmethod
-    def classical_racer(
-        cls,
-        num_envs: int,
-        device: torch.device | str,
-        *,
-        max_thrust: float = 4.6,
-        tau_inc: float = 0.03,
-        tau_dec: float = 0.03,
-    ) -> Quadrotor:
-        """SourceOne racer with the classical (`LaggedMotor`: lag + dW reaction) plant.
-
-        Defaults to symmetric `tau` (= the validated classical plant); pass `tau_inc <
-        tau_dec` for the realistic asymmetric spin-up/down (isaaclab_contrib's idea).
-        """
-        motor = LaggedMotor(
-            max_thrust, num_envs, 4, device, tau_inc=tau_inc, tau_dec=tau_dec
-        )
-        return cls(**_SOURCEONE_GEOM, motor=motor).to(device)

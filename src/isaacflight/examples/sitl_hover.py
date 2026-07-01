@@ -24,25 +24,13 @@ from isaaclab.app import AppLauncher
 # link, so PhysX forms roll/pitch from the iris's OWN arms + native 1.5 kg / inertia --
 # what PX4's none_iris gains expect, so NO override. (The lumped-wrench era needed a
 # single-body racer + a fit; force-at-links removed it; see docs/FORCE_MODEL.md.)
-_IRIS_USD = (
-    "/home/hs293go/python-scripts/PegasusSimulator/extensions/pegasus.simulator/"
-    "pegasus/simulator/assets/Robots/Iris/iris.usd"
-)
 _PX4_DIR = "/home/hs293go/src/PX4-Autopilot"
 
-# Iris rotor geometry: the iris USD's MEASURED rotor-link (x, y) offsets [m], in USD
-# rotor0-3 order (front-right, back-left, front-left, back-right = PX4 CA_ROTOR order ->
-# motor_order identity). PX4 CA_ROTOR assumes ~0.1515/0.245 arms; the USD's are ~2 cm
-# shorter, and force-at-links uses the USD positions for roll/pitch. Used for the yaw
-# couple + the rotor-order assert (must match what the vehicle reads from the links).
-_IRIS_ROTOR_X = (0.1376, -0.125, 0.1383, -0.1245)  # FLU forward
-_IRIS_ROTOR_Y = (-0.2067, 0.2187, 0.2032, -0.222)  # FLU left
-_IRIS_YAW_SIGNS = (1.0, 1.0, -1.0, -1.0)  # PX4 CA_ROTOR KM sign (diagonal-pair spin)
-_IRIS_KAPPA = 0.05  # = PX4 CA_ROTOR KM magnitude
+# The iris airframe (USD + rotor geometry + motor) is now DATA: conf/airframe/iris.yaml.
 _IRIS_DRAG = (0.5, 0.3, 0.0)  # PegasusSim iris LinearDrag (FLU body): damp x,y; no z
 
 parser = argparse.ArgumentParser(description="PX4 SITL flies the Isaac drone (HIL)")
-parser.add_argument("--usd", default=_IRIS_USD, help="multirotor USD (default: iris)")
+parser.add_argument("--usd", default=None, help="override the airframe spec's USD")
 parser.add_argument("--px4_dir", default=_PX4_DIR)
 parser.add_argument("--steps", type=int, default=4000, help="lockstep steps (16 s)")
 parser.add_argument("--arm_at", type=int, default=1000, help="step to arm + takeoff")
@@ -67,10 +55,10 @@ from isaacflight import (  # noqa: E402
     ImuNoiseConfig,
     LocalPosition,
     LocalPositionNoiseConfig,
-    Quadrotor,
     conversions,
     so3,
 )
+from isaacflight.airframe import build_quadrotor, load_airframe  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 from isaacflight.mavlink import px4_commands  # noqa: E402
@@ -83,7 +71,6 @@ from isaacflight.mavlink.px4_backend import Px4Backend  # noqa: E402
 from isaacflight.mavlink.px4_process import Px4Process  # noqa: E402
 from isaacflight.mavlink.runner import Px4LockstepRunner  # noqa: E402
 from isaacflight.mavlink.transport import MavutilTransport  # noqa: E402
-from isaacflight.motor import InstantMotor  # noqa: E402
 
 _DT = 0.004  # 250 Hz, PX4's lockstep IMU rate
 
@@ -169,6 +156,8 @@ px4 = Px4Process(args.px4_dir, model="none_iris")
 transport = None
 cmd = None
 try:
+    af = load_airframe("iris")  # conf/airframe/iris.yaml: USD + geometry + motor
+    args.usd = args.usd or af.usd  # the airframe spec's USD, unless --usd overrides
     robot = _build_robot(spawn_z=0.15)  # near ground -> PX4 takes off
     _add_ground_pad()  # real collider: the iris rests on the ground (no soft spring)
     sim.reset()
@@ -176,15 +165,9 @@ try:
     # The iris USD has none_iris's native mass + inertia -- no override; force-at-links
     # forms roll/pitch from the USD's own rotor links (docs/FORCE_MODEL.md).
     mass = float(robot.root_physx_view.get_masses().sum(dim=-1)[0])
-    # Hover at PX4 throttle ~0.5 (MPC_THR_HOVER): 4 * 0.5 * max = m*g -> max = m*g/2.
-    max_thrust = mass * 9.81 / 2.0
-    quad = Quadrotor(
-        rotor_x=_IRIS_ROTOR_X,
-        rotor_y=_IRIS_ROTOR_Y,
-        yaw_signs=_IRIS_YAW_SIGNS,
-        kappa=_IRIS_KAPPA,
-        motor=InstantMotor(max_thrust),
-    ).to(args.device)
+    # Data-driven: geometry + the motor (spec twr=2 -> hover at PX4 throttle ~0.5).
+    quad = build_quadrotor(af, num_envs=n, device=args.device, mass=mass)
+    max_thrust = mass * 9.81 / 2.0  # for the boot log below (= the spec's twr=2)
     # Force-at-links applies each thrust at its iris USD rotor-link, so PhysX forms
     # roll/pitch from the iris's own arms. rotor_xy asserts the USD link order matches
     # our (PX4 CA_ROTOR) geometry -- a silent reorder would scramble roll/pitch/yaw.
@@ -238,7 +221,7 @@ try:
     # rotors net ~no gyroscopic torque, so flight is unchanged; force-at-links applies
     # the real thrust at the links separately.
     rotor_joint_ids = robot.find_joints(".*")[0]
-    spin_dir = torch.tensor(_IRIS_YAW_SIGNS[: len(rotor_joint_ids)], device=args.device)
+    spin_dir = torch.tensor(af.yaw_signs[: len(rotor_joint_ids)], device=args.device)
 
     def step_physics() -> None:
         """Spin the props, push the wrench, advance PhysX one tick, refresh views."""

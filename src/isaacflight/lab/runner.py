@@ -29,7 +29,8 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 import torch
 
-from isaacflight import Actuation, Quadrotor
+from isaacflight import Actuation
+from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.lab.vehicle import ArticulationVehicle
 from isaacflight.tasks import HoverTask, RaceTask
 
@@ -69,9 +70,10 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     spawn_noise: float = 0.3  # uniform +/- box around the init pose [m]
     collide_crash: bool = False  # race: off-window gate-plane crossing is fatal (IDR)
     effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim, path a)
-    plant: str = "linear"  # airframe: "linear" thrust curve | "classical" (motor lag)
+    airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
+    plant: str = ""  # override the airframe motor: "" (spec) | "linear" | "classical"
     rate_penalty: float = 0.001  # idr: reward -= this * |body rates| (racer used 5e-4)
-    max_thrust: float = 4.6  # per-rotor [N]; 4.6 -> ~4:1 TWR, 10.6 -> ~9:1 (IDR-match)
+    max_thrust: float = 0.0  # override per-rotor max thrust [N] (0 = spec)
 
 
 class LabVectorizedEnv(DirectRLEnv):
@@ -83,14 +85,16 @@ class LabVectorizedEnv(DirectRLEnv):
         """Build the env, then wire the kernel Vehicle / plant / Task over it."""
         super().__init__(cfg, render_mode, **kw)
         dev = self.device
-        # One airframe; the motor is the only difference -- InstantMotor (linear) or
-        # LaggedMotor (classical: lag + dW yaw reaction). PhysX integrates the rotation.
-        if cfg.plant == "classical":
-            self._quad = Quadrotor.classical_racer(
-                self.num_envs, dev, max_thrust=cfg.max_thrust
-            )
-        else:
-            self._quad = Quadrotor.sourceone_racer(max_thrust=cfg.max_thrust).to(dev)
+        # Data-driven airframe: conf/airframe/<name>.yaml -> USD (on the scene) +
+        # geometry + motor; env.plant / env.max_thrust override the motor kind / thrust
+        # (InstantMotor linear | LaggedMotor classical lag + dW). PhysX integrates.
+        af = load_airframe(cfg.airframe)
+        if cfg.plant:  # "linear" -> instant, "classical" -> lagged
+            af.motor.kind = "lagged" if cfg.plant == "classical" else "instant"
+        if cfg.max_thrust:  # a fixed override wins over a twr spec
+            af.motor.max_thrust, af.motor.twr = cfg.max_thrust, None
+        mass = float(self._robot.root_physx_view.get_masses().sum(dim=-1)[0])
+        self._quad = build_quadrotor(af, self.num_envs, dev, mass=mass)
         self._vehicle = ArticulationVehicle(
             self._robot,
             env_origins=self.scene.env_origins,

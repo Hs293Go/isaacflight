@@ -22,6 +22,7 @@ from isaaclab_rl.rsl_rl import (
     RslRlPpoAlgorithmCfg,
 )
 
+from isaacflight.airframe import load_airframe
 from isaacflight.lab.runner import LabVectorizedEnvCfg
 from isaacflight.tasks import HoverTask, RaceTask
 
@@ -44,9 +45,13 @@ def make_env_cfg(
     env_cfg.observation_space = _TASK_OBS_DIM[cfg.task]  # must match the chosen task
     env_cfg.collide_crash = cfg.env.collide_crash
     env_cfg.effectiveness = cfg.env.effectiveness
-    env_cfg.plant = cfg.env.plant
+    env_cfg.airframe = cfg.env.airframe  # conf/airframe/<name>.yaml
+    env_cfg.plant = cfg.env.plant  # optional motor-kind override
     env_cfg.rate_penalty = cfg.env.rate_penalty
-    env_cfg.max_thrust = cfg.env.max_thrust
+    env_cfg.max_thrust = cfg.env.max_thrust  # optional max-thrust override
+    # The USD lives in the airframe spec -> set it BEFORE the scene is built (the runner
+    # re-reads the spec for the geometry/motor once the mass is known post-spawn).
+    env_cfg.robot.spawn.usd_path = load_airframe(cfg.env.airframe).usd
     return env_cfg
 
 

@@ -15,8 +15,17 @@ from isaacflight import (
     conversions,
     so3,
 )
+from isaacflight.motor import InstantMotor, LaggedMotor
 from isaacflight.state import State
 from isaacflight.tasks import HoverTask, RaceTask
+
+# A simple 4-rotor test airframe, decoupled from the real conf/airframe/*.yaml specs.
+_TEST_GEOM = {
+    "rotor_x": (-0.1, 0.1, -0.1, 0.1),
+    "rotor_y": (-0.08, -0.08, 0.08, 0.08),
+    "yaw_signs": (-1.0, 1.0, 1.0, -1.0),
+    "kappa": 0.0157,
+}
 
 
 def test_kernel_imports_without_isaac():
@@ -160,7 +169,7 @@ def test_race_task_spawn_behind_random_gate():
 
 def test_quadrotor_linear_motor_and_twr():
     """Quadrotor + InstantMotor: linear curve, no reaction, ~4:1 TWR; force-at-links."""
-    quad = Quadrotor.sourceone_racer(max_thrust=4.6)  # InstantMotor
+    quad = Quadrotor(**_TEST_GEOM, motor=InstantMotor(4.6))
     a = torch.tensor([[-1.0, -1, -1, -1], [1.0, 1, 1, 1], [0.0, 0, 0, 0]])
     thrust, reaction = quad._motor.step(a, 0.01)
     assert reaction is None  # InstantMotor models no dW reaction
@@ -176,7 +185,7 @@ def test_quadrotor_linear_motor_and_twr():
 
 def test_quadrotor_classical_motor_lag_and_dw_reaction():
     """Quadrotor + LaggedMotor: motor lag + the OQCRL dW yaw reaction (one airframe)."""
-    q = Quadrotor.classical_racer(num_envs=2, device="cpu", max_thrust=4.6)
+    q = Quadrotor(**_TEST_GEOM, motor=LaggedMotor(4.6, 2, 4, "cpu"))
     dt = 0.01
     # hover (action 0, w=0.5): per-rotor thrust 4.6*0.25, symmetric -> 0 yaw couple
     th, yaw = q.thrusts(torch.zeros(2, 4), dt)
@@ -190,3 +199,21 @@ def test_quadrotor_classical_motor_lag_and_dw_reaction():
     q.reset()
     _, yaw2 = q.thrusts(torch.tensor([[1.0, -1.0, -1.0, 1.0]]).expand(2, 4), dt)
     assert yaw2.abs().min() > 1e-3
+
+
+def test_airframe_config_loads_and_builds():
+    """conf/airframe/*.yaml -> AirframeCfg -> Quadrotor (data-driven airframe)."""
+    from isaacflight.airframe import build_quadrotor, load_airframe
+
+    af = load_airframe("sourceone_racer")
+    assert af.usd.endswith("racer.usd")
+    assert af.motor.kind == "instant" and abs(af.motor.max_thrust - 4.6) < 1e-9
+    quad = build_quadrotor(af, num_envs=1, device="cpu")
+    rx, _ = quad.rotor_offsets
+    want = torch.tensor([-0.1008, 0.1008, -0.1008, 0.1008])
+    assert torch.allclose(rx, want, atol=1e-6)
+    # a twr-only motor spec derives max_thrust from the (USD) mass
+    iris = load_airframe("iris")
+    assert abs(iris.motor.twr - 2.0) < 1e-9 and iris.motor.max_thrust is None
+    qi = build_quadrotor(iris, 1, "cpu", mass=1.5)
+    assert abs(qi._motor.max_thrust - 2.0 * 1.5 * 9.81 / 4) < 1e-4
