@@ -76,6 +76,11 @@ class Quadrotor(QuadrotorPlant):
         """Reset the motor state (a no-op for the stateless `InstantMotor`)."""
         self._motor.reset(env_ids)
 
+    @property
+    def motor_state(self) -> torch.Tensor | None:
+        """The motor's per-rotor state for the obs (None for a stateless motor)."""
+        return self._motor.state
+
     def to(self, device: torch.device | str) -> Quadrotor:
         """Move the geometry and the motor state to `device`; returns self."""
         super().to(device)

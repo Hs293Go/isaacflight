@@ -45,6 +45,8 @@ def make_env_cfg(
     env_cfg.collide_crash = cfg.env.collide_crash
     env_cfg.effectiveness = cfg.env.effectiveness
     env_cfg.plant = cfg.env.plant
+    env_cfg.rate_penalty = cfg.env.rate_penalty
+    env_cfg.max_thrust = cfg.env.max_thrust
     return env_cfg
 
 

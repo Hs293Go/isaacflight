@@ -70,6 +70,8 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     collide_crash: bool = False  # race: off-window gate-plane crossing is fatal (IDR)
     effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim, path a)
     plant: str = "linear"  # airframe: "linear" thrust curve | "classical" (motor lag)
+    rate_penalty: float = 0.001  # idr: reward -= this * |body rates| (racer used 5e-4)
+    max_thrust: float = 4.6  # per-rotor [N]; 4.6 -> ~4:1 TWR, 10.6 -> ~9:1 (IDR-match)
 
 
 class LabVectorizedEnv(DirectRLEnv):
@@ -84,9 +86,11 @@ class LabVectorizedEnv(DirectRLEnv):
         # One airframe; the motor is the only difference -- InstantMotor (linear) or
         # LaggedMotor (classical: lag + dW yaw reaction). PhysX integrates the rotation.
         if cfg.plant == "classical":
-            self._quad = Quadrotor.classical_racer(self.num_envs, dev)
+            self._quad = Quadrotor.classical_racer(
+                self.num_envs, dev, max_thrust=cfg.max_thrust
+            )
         else:
-            self._quad = Quadrotor.sourceone_racer().to(dev)
+            self._quad = Quadrotor.sourceone_racer(max_thrust=cfg.max_thrust).to(dev)
         self._vehicle = ArticulationVehicle(
             self._robot,
             env_origins=self.scene.env_origins,
@@ -99,7 +103,7 @@ class LabVectorizedEnv(DirectRLEnv):
         if cfg.task == "idr":  # sim2sim: host IDR's RaceCourseTorch (20-d build_obs)
             from isaacflight.examples._idr_task import IDRRaceTask
 
-            self._task = IDRRaceTask(self.num_envs, dev)
+            self._task = IDRRaceTask(self.num_envs, dev, rate_penalty=cfg.rate_penalty)
         elif cfg.task == "race":
             self._task = RaceTask(self.num_envs, dev, collide_crash=cfg.collide_crash)
         else:
@@ -146,6 +150,9 @@ class LabVectorizedEnv(DirectRLEnv):
         # only difference); PhysX integrates the rotation.
         force, torque = self._quad.step(self._actions, self.cfg.sim.dt)
         self._vehicle.apply_actuation(Actuation(wrench=(force, torque)))
+        ms = self._quad.motor_state  # IF's real motor state -> the IDR obs motor_w slot
+        if ms is not None and hasattr(self._task, "set_motor_state"):
+            self._task.set_motor_state(ms)
 
     def _get_observations(self) -> dict:
         return {"policy": self._task.observation(self._vehicle.read_state())}

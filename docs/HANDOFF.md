@@ -174,6 +174,34 @@ pinned at the 800 cap and reward went strongly positive (+1175 at it 199).
          = validated). PARITY: model_299 replays to mean 4.33 / peak 10 on the unified plant
          -- byte-identical (same reward +0.274) to the pre-refactor ClassicalQuadrotor. 59
          kernel tests pass.
+     (h) **Head-to-head: IF racing == IDR (robustness PARITY).** Trained IF on IDR's EXACT
+         51-gate recipe -- task=idr (figure8 + 20-d build_obs), env.effectiveness=true (IDR's
+         classical plant), gate_bonus 10, rate_penalty 5e-4, 12s episodes, 4096x800 -- and
+         evaluated with IDR's eval_compare protocol (examples/eval_survival.py: 256 spawns,
+         gates frozen at first crash, survival = truncated-not-crashed): **mean_gates 52.99 /
+         survival 96.5% / ep_len 1160** vs IDR native **51.0 / 97% / 1165**. Parity within
+         unseeded-spawn noise (IF edges gates). The earlier sim2sim "5.27 gap" was eval
+         protocol (64 spawns, 400 steps, time-averaged metric) + transferring IDR's WEAKER
+         200-it survivor, NOT a robustness deficit. So IF's racing INTEGRATION (runner /
+         training / obs / course) reproduces IDR. Open follow-up: IF's OWN LaggedMotor plant
+         at the full figure8 budget (the integration -- the moat -- is now proven).
+     (i) **IF's OWN LaggedMotor plant at full figure8 budget -- robustness parity, gates
+         TWR-limited.** Wired IF's real motor state into the obs (LaggedMotor.state ->
+         Quadrotor.motor_state -> runner -> IDRRaceTask.set_motor_state). Trained task=idr
+         env.plant=classical (NO effectiveness model), 4096x800, same recipe. Survival eval
+         (256 spawns): **mean_gates 33.12 / survival 98.8% / ep_len 1186** (1024-env run:
+         29.18 / 99.6%). SURVIVAL is parity-plus (98.8% >= IDR's 97% -- IF's own plant is the
+         MOST robust of the three). GATES (33) trail IDR's 51 because IF's LaggedMotor
+         defaults to ~4:1 TWR vs IDR's effectiveness ~9:1 (42 N full-throttle): at half the
+         thrust authority the racer flies conservatively -> more survival, fewer gates. The
+         gate gap is the TWR knob (max_thrust) + the simpler model (no body drag), NOT plant
+         fidelity. CONFIRMED: a TWR-9 LaggedMotor (max_thrust 10.6, env.max_thrust now wired) ->
+         mean_gates 47.65 / survival 94.1% -- raising TWR 4->9 took gates 33->47.65
+         (+44%, within ~7% of IDR's 51) and survival 98.8->94.1% (the speed/survival
+         trade). So IF's OWN plant matches IDR at matched TWR; the residual ~7% is the
+         simpler model (no body drag) + slightly less convergence (reward 535 vs 619). Infra note:
+         the repeated 4096 sim-init crashes were a CONCURRENT kit process (kvdb-lock=1 on
+         every crash, 0 on every success) -- not the plant; cleared, then 4096 ran.
    THEN, for consistent full laps:
    - **`collide_crash=True`** for IDR parity (gates become walls) — defer until the above
      trains, else it just adds crashes.

@@ -42,7 +42,12 @@ class IDRRaceTask(Task):
 
     OBS_DIM = 20
 
-    def __init__(self, num_envs: int, device: torch.device | str):
+    def __init__(
+        self,
+        num_envs: int,
+        device: torch.device | str,
+        rate_penalty: float | None = None,
+    ):
         """Build IDR's figure8 course on `device` and the per-env race state."""
         from omegaconf import OmegaConf
 
@@ -61,6 +66,9 @@ class IDRRaceTask(Task):
         self._progress = z.clone()
         self._passed = z.bool()
         self._crashed = z.bool()
+        self._rate_penalty = (
+            self._course.RATE_PENALTY if rate_penalty is None else float(rate_penalty)
+        )
 
     def set_command(self, action: torch.Tensor) -> None:
         """Runner hook: IF has no motor lag; approximate motor_w by the last command."""
@@ -100,13 +108,9 @@ class IDRRaceTask(Task):
         self._crashed = self._course.out_of_bounds(pos_new) | collided
 
     def reward(self, state: State) -> torch.Tensor:
-        """Progress + gate bonus - rate penalty; crash -> CRASH_REWARD (eval-only)."""
+        """Progress + gate bonus - rate penalty; crash -> CRASH_REWARD."""
         spin = torch.linalg.norm(state.angular_velocity, dim=-1)
-        base = (
-            self._progress
-            + 10.0 * self._passed.float()
-            - self._course.RATE_PENALTY * spin
-        )
+        base = self._progress + 10.0 * self._passed.float() - self._rate_penalty * spin
         crash = base.new_tensor(self._course.CRASH_REWARD)
         return torch.where(self._crashed, crash, base)
 

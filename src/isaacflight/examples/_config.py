@@ -34,6 +34,8 @@ class EnvCfg:
     collide_crash: bool = False  # race: gates are kill-planes (IDR parity)
     effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim)
     plant: str = "linear"  # airframe: "linear" | "classical" (IF motor lag + dW yaw)
+    rate_penalty: float = 0.001  # idr reward rate penalty (51-gate racer used 5e-4)
+    max_thrust: float = 4.6  # per-rotor thrust [N]; sets TWR (4.6~4:1, 10.6~9:1)
 
 
 @dataclass

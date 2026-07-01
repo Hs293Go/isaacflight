@@ -24,6 +24,11 @@ class Motor:
         """Store the per-rotor thrust ceiling [N] (sets the airframe TWR)."""
         self.max_thrust = float(max_thrust)
 
+    @property
+    def state(self) -> torch.Tensor | None:
+        """Per-rotor motor state for the obs ([-1, 1]); None for a stateless motor."""
+        return None
+
     def step(
         self, action: torch.Tensor, dt: float
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -111,3 +116,8 @@ class LaggedMotor(Motor):
         """Move the motor state to `device`; returns self."""
         self._w = self._w.to(device)
         return self
+
+    @property
+    def state(self) -> torch.Tensor:
+        """The lagged motor state, normalized to [-1, 1] for the obs (real motor_w)."""
+        return 2.0 * self._w - 1.0
