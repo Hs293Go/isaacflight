@@ -15,6 +15,10 @@ from pathlib import Path
 import subprocess  # noqa: S404
 import tempfile
 
+DEFAULT_PX4_DIR = (
+    Path(os.getenv("PX4_DIR", "~/src/PX4-Autopilot")).expanduser().resolve()
+)
+
 
 class Px4Process:
     """Manage one PX4 SITL subprocess: build command/env, launch, kill, context-manage.
@@ -24,7 +28,11 @@ class Px4Process:
     """
 
     def __init__(
-        self, px4_dir: str | os.PathLike, *, vehicle_id: int = 0, model: str = "iris"
+        self,
+        px4_dir: str | os.PathLike = DEFAULT_PX4_DIR,
+        *,
+        vehicle_id: int = 0,
+        model: str = "iris",
     ):
         """Configure for a PX4 checkout.
 
@@ -33,7 +41,7 @@ class Px4Process:
             vehicle_id: instance id; offsets the MAVLink port PX4 opens.
             model: `PX4_SIM_MODEL` airframe (e.g. "iris" for a generic quad).
         """
-        self._px4_dir = Path(px4_dir)
+        self._px4_dir = Path(px4_dir).expanduser()
         self._vehicle_id = vehicle_id
         self._model = model
         self._proc: subprocess.Popen | None = None

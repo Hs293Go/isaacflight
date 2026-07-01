@@ -21,11 +21,11 @@ import traceback
 
 from isaacflight.mavlink.hil import GeodeticHome, HilCodec
 from isaacflight.mavlink.lockstep import LockstepSession, LockstepTimeoutError
-from isaacflight.mavlink.px4_process import Px4Process
+from isaacflight.mavlink.px4_process import DEFAULT_PX4_DIR, Px4Process
 from isaacflight.mavlink.transport import MavutilTransport
 
 parser = argparse.ArgumentParser(description="PX4 SITL lockstep wire smoke (no Isaac)")
-parser.add_argument("--px4_dir", default="/home/hs293go/src/PX4-Autopilot")
+parser.add_argument("--px4_dir", default=DEFAULT_PX4_DIR)
 parser.add_argument("--model", default="none_iris", help="PX4_SIM_MODEL (ext-sim quad)")
 parser.add_argument("--port", type=int, default=4560)
 parser.add_argument("--steps", type=int, default=400)

@@ -46,7 +46,6 @@ DT = 0.004  # 250 Hz, PX4's lockstep IMU rate
 # The real iris (PegasusSim). Force-at-links applies each rotor's thrust at its rotor
 # link, so PhysX forms roll/pitch from the iris's OWN arms + native mass/inertia -- what
 # the none_iris gains expect, so NO override (docs/FORCE_MODEL.md).
-PX4_DIR = "/home/hs293go/src/PX4-Autopilot"
 _IRIS_DRAG = (0.5, 0.3, 0.0)  # PegasusSim iris LinearDrag (FLU body): damp x,y; no z
 
 

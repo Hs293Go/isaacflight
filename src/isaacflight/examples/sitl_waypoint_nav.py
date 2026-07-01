@@ -15,11 +15,13 @@ import argparse
 
 from isaaclab.app import AppLauncher
 
+from isaacflight.mavlink.px4_process import DEFAULT_PX4_DIR
+
 parser = argparse.ArgumentParser(
     description="PX4 SITL OFFBOARD position (hover / square)"
 )
 parser.add_argument("--usd", default=None, help="override the airframe spec's USD")
-parser.add_argument("--px4_dir", default="/home/hs293go/src/PX4-Autopilot")
+parser.add_argument("--px4_dir", default=DEFAULT_PX4_DIR)
 parser.add_argument("--steps", type=int, default=0, help="lockstep steps (0=auto-size)")
 parser.add_argument("--alt", type=float, default=1.5, help="hover / route height [m]")
 parser.add_argument(
