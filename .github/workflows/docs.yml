@@ -1,0 +1,59 @@
+name: docs
+
+# Build the MkDocs site on every push to main and publish it to GitHub Pages.
+# The docs build is static-analysis only (griffe reads src/ off disk; nothing is imported),
+# so this job is Isaac-free and fast — no isaaclab/torch, no NVIDIA index, no GPU.
+#
+# One-time setup after pushing this repo to GitHub:
+#   Settings → Pages → Build and deployment → Source = "GitHub Actions".
+# Then the site lands at https://<user>.github.io/<repo>/ (set site_url/repo_url in properdocs.yml).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "src/**"
+      - "README.md"
+      - "properdocs.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow one concurrent deployment; don't cancel an in-progress publish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      # --no-default-groups: skip the `dev` group; --group docs is all this build needs.
+      - name: Build site
+        run: uv run --no-default-groups --group docs properdocs build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

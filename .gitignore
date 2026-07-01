@@ -15,3 +15,6 @@ wheels/
 
 # RL training output (rsl_rl checkpoints + tensorboard runs)
 train_out/
+
+# MkDocs build output (rendered by `mkdocs build`; CI publishes it to Pages)
+site/

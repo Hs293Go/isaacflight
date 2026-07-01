@@ -1,0 +1,127 @@
+site_name: isaacflight
+site_description: >-
+  GPU-parallel, Isaac Lab-native flight + aerial-manipulation framework kernel.
+site_author: H S Helson Go
+copyright: Copyright &copy; 2026 H S Helson Go
+# When the repo gets a GitHub remote, set these so the header link + edit buttons appear and
+# `navigation.instant` can prefetch. (Pages URL is https://<user>.github.io/isaacflight/.)
+# site_url: https://<user>.github.io/isaacflight/
+# repo_url: https://github.com/<user>/isaacflight
+# repo_name: <user>/isaacflight
+
+theme:
+  name: material
+  icon:
+    repo: fontawesome/brands/github
+    logo: material/quadcopter
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+    - content.tooltips
+
+# Live-reload the API reference when the source changes (`mkdocs serve`).
+watch:
+  - src/isaacflight
+  - README.md
+
+# Keep build-time generators and internal dev notes out of the published site. The progress/
+# design docs (handoff narrative, resolved design proposals) stay in the repo for developers
+# — CLAUDE.md points at them — but they are not user-facing pages; their teachable content
+# lives in the "Understanding Isaac Flight" section instead.
+exclude_docs: |
+  gen_ref_pages.py
+  HANDOFF.md
+  FORCE_MODEL.md
+  SITL_BACKEND.md
+  OFFBOARD.md
+
+plugins:
+  - search
+  - gen-files:
+      scripts:
+        - docs/gen_ref_pages.py
+  - literate-nav:
+      nav_file: SUMMARY.md
+  - section-index
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          # Static analysis only — griffe parses src/ off disk; nothing is imported, so the
+          # docs build never needs isaaclab/pymavlink/torch at run time.
+          paths: [src]
+          options:
+            docstring_style: google
+            docstring_section_style: table
+            show_source: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            show_signature_annotations: true
+            separate_signature: true
+            signature_crossrefs: true
+            merge_init_into_class: true
+            members_order: source
+            filters: ["!^_"]
+            extensions:
+              - griffe_inherited_docstrings
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Understanding Isaac Flight:
+      - Vehicle Abstraction: vehicle_abstraction.md
+      - Traditional Estimation & Control: trad_ec.md
+      - "RL Control Policies: Training and Evaluation": rl_policies.md
+      - "Integration with SITL": sitl_integration.md
+  - API reference: reference/
