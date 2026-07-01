@@ -6,7 +6,7 @@ an `Actuation`:
 
     Loop 1 (position/velocity + integral)  ->  desired thrust [N] + desired attitude
     Loop 2 (SO(3) attitude error)  ->  desired body angular accel -> torque via inertia
-    Allocation (QuadrotorPlant.allocate)  ->  per-rotor thrust -> Actuation
+    Allocation ([Fz, tau_x, tau_y] -> per-rotor) + yaw couple -> Actuation
 
 The attitude loop is INERTIA-AWARE: it commands an angular acceleration and converts
 it to a torque through the body inertia (plus the gyroscopic term), so the gains are
@@ -30,7 +30,6 @@ from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
 
 if TYPE_CHECKING:
-    from isaacflight.plant import QuadrotorPlant
     from isaacflight.state import State
 
 
@@ -39,7 +38,8 @@ class PDController(Backend):
 
     def __init__(
         self,
-        plant: QuadrotorPlant,
+        rotor_x: torch.Tensor | tuple[float, ...],
+        rotor_y: torch.Tensor | tuple[float, ...],
         mass: torch.Tensor | float,
         dt: float,
         inertia: torch.Tensor | tuple[float, float, float],
@@ -56,7 +56,9 @@ class PDController(Backend):
         """Construct the controller.
 
         Args:
-            plant: the airframe mixer; `allocate` maps (thrust, torque) -> per-rotor.
+            rotor_x: (n_rotors,) body-FLU x offset [m] -- builds the force-at-links
+                allocation [Fz, tau_x, tau_y] -> per-rotor thrust.
+            rotor_y: (n_rotors,) body-FLU y rotor offset [m].
             mass: vehicle mass [kg] for the gravity feed-forward; scalar or (n,).
             dt: control period [s] (physics step), used to integrate the position error.
             inertia: body principal inertia (3,) [Ixx, Iyy, Izz] kg.m^2, for the
@@ -71,7 +73,13 @@ class PDController(Backend):
             kw: body-rate gains (3,) [1/s].
             i_limit: symmetric per-axis integrator clamp [m.s] (anti-windup).
         """
-        self._plant = plant
+        # Force-at-links control allocation: [Fz, tau_x, tau_y] -> per-rotor thrust. The
+        # rotor +z forces give collective + r x F roll/pitch (the vehicle applies them
+        # the rotor links); yaw is a separate body couple, so no kappa enters here.
+        rx = torch.as_tensor(rotor_x, dtype=torch.float32)
+        ry = torch.as_tensor(rotor_y, dtype=torch.float32)
+        mix3 = torch.stack([torch.ones_like(rx), ry, -rx])  # (3, n_rotors)
+        self._mix3_inv = torch.linalg.pinv(mix3)  # (n_rotors, 3)
         self._mass = torch.as_tensor(mass, dtype=torch.float32)
         self._inertia = torch.as_tensor(inertia, dtype=torch.float32)
         self.dt = float(dt)
@@ -91,6 +99,7 @@ class PDController(Backend):
         """Move gains / setpoint / mass / inertia / integrator to `device`."""
         self._mass = self._mass.to(device)
         self._inertia = self._inertia.to(device)
+        self._mix3_inv = self._mix3_inv.to(device)
         self._sp_pos = self._sp_pos.to(device)
         for name in ("kp", "kv", "ki", "kr", "kw"):
             setattr(self, name, getattr(self, name).to(device))
@@ -140,8 +149,13 @@ class PDController(Backend):
         jw = self._inertia * s.angular_velocity
         torque = self._inertia * ang_acc + torch.cross(s.angular_velocity, jw, dim=-1)
 
-        rotor = self._plant.allocate(thrust, torque)
-        return Actuation(rotor=rotor)
+        # Allocate [Fz, tau_x, tau_y] -> per-rotor thrust (applied force-at-links); the
+        # yaw is a pure body couple (a +z rotor force makes no yaw).
+        w = torch.stack([thrust, torque[..., 0], torque[..., 1]], dim=-1)
+        rotor_thrust = (w @ self._mix3_inv.T).clamp(min=0.0)
+        body_torque = torch.zeros_like(torque)
+        body_torque[..., 2] = torque[..., 2]
+        return Actuation(rotor_thrust=rotor_thrust, body_torque=body_torque)
 
     def reset(self, env_ids: Any = None) -> None:
         """Clear the position-error integrator for the given envs."""

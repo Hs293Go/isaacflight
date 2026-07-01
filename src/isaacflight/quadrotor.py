@@ -1,15 +1,16 @@
 """Quadrotor: the multirotor airframe -- rotor geometry + a pluggable `Motor`.
 
-ONE airframe for both the linear and classical plants: the only difference is the
-`Motor` it owns (`InstantMotor` -> the linear curve; `LaggedMotor` -> first-order
-motor lag + the OQCRL `i_rotor * dW` yaw reaction). `step` runs the motor, allocates the
-per-rotor thrust to a body-FLU wrench (the `QuadrotorPlant` mixer: collective + arm
-roll/pitch + kappa*thrust yaw), and folds the motor's reaction into the yaw when it
-models one. The runner applies that wrench and PhysX integrates the rotation through the
-real inertia + gyroscopic coupling -- we never kinematic-set the angular velocity.
+ONE airframe for both plants; the only difference is the `Motor` it owns
+(`InstantMotor` -> the linear curve; `LaggedMotor` -> first-order motor lag + the
+OQCRL `i_rotor*dW` yaw reaction). `thrusts` runs the motor and returns per-rotor
+thrust + the yaw couple; the vehicle applies each thrust as a force at the rotor
+link (PhysX forms r x F roll/pitch) and the couple on the body -- force-at-links.
 
-Mass / inertia are the Articulation's (PhysX, single source of truth); `hover_thrust` /
-`thrust_to_weight` DERIVE the hover point and TWR from a given mass.
+The airframe owns its geometry directly and is NOT a mixer: the rotor positions
+are realized by the USD rotor links, and `thrusts` needs only yaw-signs + kappa.
+Control allocation (a desired wrench -> per-rotor commands) lives in the wrench-based
+controller (`PDController`), built from this geometry. Mass / inertia are the
+Articulation's; `hover_thrust` / `thrust_to_weight` derive hover + TWR from a mass.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ from __future__ import annotations
 import torch
 
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor
-from isaacflight.plant import QuadrotorPlant
 
 # SourceOne 5-inch racer geometry (isaac-drone-racing CAD; betaflight motor layout).
 _ARM_X, _ARM_Y = 0.1008, 0.0766  # m, forward / lateral motor offsets
@@ -29,8 +29,8 @@ _SOURCEONE_GEOM = {
 }
 
 
-class Quadrotor(QuadrotorPlant):
-    """Multirotor airframe: geometry + allocation + a pluggable `Motor`."""
+class Quadrotor:
+    """Multirotor airframe: rotor geometry + a pluggable `Motor` (force-at-links)."""
 
     def __init__(
         self,
@@ -43,34 +43,35 @@ class Quadrotor(QuadrotorPlant):
         """Define the rotor geometry and the motor model.
 
         Args:
-            rotor_x: (n_rotors,) body-FLU x (forward) offset of each rotor [m].
-            rotor_y: (n_rotors,) body-FLU y (left) offset of each rotor [m].
+            rotor_x: (n_rotors,) body-FLU x rotor offset [m]. The layout; the force is
+                applied at the USD rotor links, not via this position.
+            rotor_y: (n_rotors,) body-FLU y rotor offset [m].
             yaw_signs: (n_rotors,) per-rotor yaw-reaction sign in FRD-z (+1 / -1).
             kappa: drag-to-thrust ratio cq/ct (steady yaw reaction per unit thrust).
             motor: the command->thrust model (`InstantMotor` linear, `LaggedMotor`
                 classical) -- the only thing that differs between the two plants.
         """
-        super().__init__(rotor_x, rotor_y, yaw_signs, kappa)
+        self._rx = torch.as_tensor(rotor_x, dtype=torch.float32)
+        self._ry = torch.as_tensor(rotor_y, dtype=torch.float32)
+        self._yaw = torch.as_tensor(yaw_signs, dtype=torch.float32)
+        self._kappa = float(kappa)
         self._motor = motor
         self._n_rotors = self._rx.shape[0]
 
-    def step(
+    def thrusts(
         self, action: torch.Tensor, dt: float
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Command [-1,1] (..., n_rotors) -> body-FLU (force, torque); steps the motor.
+        """Command [-1,1] (..., n) -> (per-rotor thrust [N], yaw couple [N*m]).
 
-        Runs the motor (lag + curve), allocates the thrust, and -- if the motor
-        models a reaction -- adds `sum(yaw_sign * i_rotor * dW)` to the yaw, in
-        the allocator's FRD->FLU sign. PhysX then integrates the rotation.
+        The force-at-links primitive: the vehicle applies each thrust as +z at its
+        rotor link (PhysX forms r x F roll/pitch), and the yaw couple
+        `-Sum yaw_i*(kappa*T_i + i_rotor*dW_i)` as a body torque (no +z makes yaw).
+        No manual mixing -- replicates IDR's `_apply_classical`.
         """
         thrust, reaction = self._motor.step(action, dt)
-        force, torque = self(thrust)  # allocation: tz = -sum(yaw_sign * kappa * thrust)
-        if reaction is not None:
-            yaw_react = (self._yaw * reaction).sum(dim=-1)
-            torque = torch.stack(
-                [torque[..., 0], torque[..., 1], torque[..., 2] - yaw_react], dim=-1
-            )
-        return force, torque
+        react = reaction if reaction is not None else 0.0
+        yaw = -(self._yaw * (self._kappa * thrust + react)).sum(dim=-1)  # FLU body-z
+        return thrust, yaw
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset the motor state (a no-op for the stateless `InstantMotor`)."""
@@ -81,9 +82,16 @@ class Quadrotor(QuadrotorPlant):
         """The motor's per-rotor state for the obs (None for a stateless motor)."""
         return self._motor.state
 
+    @property
+    def rotor_offsets(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The (rotor_x, rotor_y) positions [m] -- the canonical rotor order."""
+        return self._rx, self._ry
+
     def to(self, device: torch.device | str) -> Quadrotor:
         """Move the geometry and the motor state to `device`; returns self."""
-        super().to(device)
+        self._rx = self._rx.to(device)
+        self._ry = self._ry.to(device)
+        self._yaw = self._yaw.to(device)
         self._motor.to(device)
         return self
 

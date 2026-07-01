@@ -2,10 +2,10 @@
 
 This is where the kernel contracts compose into the validated GPU-parallel training path
 (IDR's ~257k steps/s). A `DirectRLEnv` whose step pipeline delegates to the kernel:
-`ArticulationVehicle` reads/writes the batched State, a `QuadrotorPlant` allocates the
-rotor wrench, and a `Task` supplies obs/reward/done. The free-flyer racer + `HoverTask`
-is the minimal instance; swap the Task (racing course, manipulation reach) without
-touching the loop.
+`ArticulationVehicle` reads/writes the batched State and applies per-rotor thrust
+force-at-links, and a `Task` supplies obs/reward/done. The free-flyer racer +
+`HoverTask` is the minimal instance; swap the Task (racing course, manipulation
+reach) without touching the loop.
 
 The vectorized execution model has no `Backend`: the trainer supplies actions (the
 "backend" role lives outside the env, in the policy), so this realizes the kernel's
@@ -96,7 +96,7 @@ class LabVectorizedEnv(DirectRLEnv):
             env_origins=self.scene.env_origins,
             dt=self.cfg.sim.dt,
             body_name="body",
-            plant=self._quad,
+            rotor_xy=self._quad.rotor_offsets,  # assert link order == geometry order
         )
         # Pluggable Task over the same env/loop (the runner docstring's promise): swap
         # the racing course / manipulation reach without touching the step pipeline.
@@ -146,10 +146,14 @@ class LabVectorizedEnv(DirectRLEnv):
             if hasattr(self._task, "set_motor_state"):  # the REAL motor_w for the obs
                 self._task.set_motor_state(self._eff.motor_state)
             return
-        # The airframe always returns a wrench (the motor -- instant or lagged -- is the
-        # only difference); PhysX integrates the rotation.
-        force, torque = self._quad.step(self._actions, self.cfg.sim.dt)
-        self._vehicle.apply_actuation(Actuation(wrench=(force, torque)))
+        # Force-at-links: per-rotor thrust at the rotor links (PhysX forms r x F) + the
+        # yaw couple on the body -- favored over the deprecated lumped mixing.
+        thrust, yaw = self._quad.thrusts(self._actions, self.cfg.sim.dt)
+        body_torque = torch.zeros((self.num_envs, 3), device=thrust.device)
+        body_torque[:, 2] = yaw
+        self._vehicle.apply_actuation(
+            Actuation(rotor_thrust=thrust, body_torque=body_torque)
+        )
         ms = self._quad.motor_state  # IF's real motor state -> the IDR obs motor_w slot
         if ms is not None and hasattr(self._task, "set_motor_state"):
             self._task.set_motor_state(ms)

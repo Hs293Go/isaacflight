@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from isaacflight import conversions
+from isaacflight import conversions, so3
 from isaacflight.state import State
 from isaacflight.vehicle import Vehicle
 
@@ -39,6 +39,7 @@ class ArticulationVehicle(Vehicle):
         dt: float,
         body_name: str = "body",
         plant: Plant | None = None,
+        rotor_xy: tuple[torch.Tensor, torch.Tensor] | None = None,
     ):
         """Wrap an `Articulation`.
 
@@ -48,16 +49,29 @@ class ArticulationVehicle(Vehicle):
                 give env-local ENU position.
             dt: physics dt, used to finite-difference linear acceleration.
             body_name: the base rigid body that rotor wrenches are applied to.
-            plant: maps the rotor channel (N, n_rotors) -> body-FLU force/torque (the
-                rotor->wrench model). `isaacflight.QuadrotorPlant` reads the channel as
-                per-rotor thrust [N] and allocates; swap Isaac Lab's contrib
-                Thruster in for motor lag. None leaves the rotor channel unused.
+            plant: optional `rotor`-channel (N, n_rotors) -> body-FLU (force, torque)
+                callable -- the deprecated lumped single-body fallback. None (default)
+                leaves it unused; the favored path is `rotor_thrust` (force-at-links).
+            rotor_xy: optional airframe (rotor_x, rotor_y) [m]; if given, assert the USD
+                rotor-link order matches it on init (catches a silent link reorder that
+                would scramble force-at-links roll/pitch/yaw).
         """
         self._art = articulation
         self._env_origins = env_origins
         self._dt = dt
         self._plant = plant
         self._body_id = articulation.find_bodies(body_name)[0]
+        # Force-at-links (favored): apply each rotor's thrust at its rotor link, so
+        # PhysX forms the r x F roll/pitch -- no manual moment-arm mixing. Resolve the
+        # rotor-link body_ids (multi-body USD); the combined [rotor links..., base body]
+        # ids let one batch call carry the per-rotor forces + the base-body yaw couple.
+        # Empty -> single body, only the lumped fallback is available.
+        rotor_ids = articulation.find_bodies("rotor.*")[0]
+        self._link_ids = (
+            list(rotor_ids) + list(self._body_id) if len(rotor_ids) else None
+        )
+        if rotor_xy is not None and self._link_ids is not None:
+            self._assert_rotor_order(rotor_xy)
         self._prev_vel = torch.zeros_like(articulation.data.root_lin_vel_w)
 
     def read_state(self) -> State:
@@ -86,7 +100,23 @@ class ArticulationVehicle(Vehicle):
         self._prev_vel = self._art.data.root_lin_vel_w.clone()
 
     def apply_actuation(self, actuation: Actuation) -> None:
-        """Apply the rotor wrench (via the plant) and any joint efforts/positions."""
+        """Apply the rotor forces/wrench and any joint efforts/positions."""
+        if actuation.rotor_thrust is not None and self._link_ids is not None:
+            # Favored -- force-at-links: +z thrust at each rotor link (PhysX forms the
+            # r x F roll/pitch + collective) and the yaw couple on the base body, in one
+            # batch set_external_force_and_torque over [rotor links..., base body].
+            t = actuation.rotor_thrust
+            n = t.shape[-1]
+            forces = t.new_zeros((*t.shape[:-1], len(self._link_ids), 3))
+            forces[..., :n, 2] = t  # +z thrust at each rotor link (link-local frame)
+            torques = forces.new_zeros(forces.shape)
+            if actuation.body_force is not None:
+                forces[..., n, :] = actuation.body_force  # COM body force (drag/ground)
+            if actuation.body_torque is not None:
+                torques[..., n, :] = actuation.body_torque  # yaw couple on the body
+            self._art.set_external_force_and_torque(
+                forces, torques, body_ids=self._link_ids
+            )
         if actuation.wrench is not None:  # direct body-FLU wrench (effectiveness model)
             force, torque = actuation.wrench
             self._art.set_external_force_and_torque(
@@ -112,3 +142,35 @@ class ArticulationVehicle(Vehicle):
             self._prev_vel.zero_()
         else:
             self._prev_vel[env_ids] = 0.0
+
+    def _assert_rotor_order(self, rotor_xy: tuple[torch.Tensor, torch.Tensor]) -> None:
+        """Verify the USD rotor-link order matches the airframe's (rotor_x, rotor_y).
+
+        Force-at-links applies thrust[i] at rotor link i, and yaw_signs + the action are
+        indexed the same way; a USD link reorder would SILENTLY scramble roll/pitch/yaw.
+        Compare the resolved links' body-frame (x, y) to the expected offsets (env 0;
+        identical across envs). Best-effort -- skipped if the body pose isn't ready.
+        """
+        if self._link_ids is None:
+            return
+        try:
+            d = self._art.data
+            rotor_ids = self._link_ids[:-1]  # link_ids = [rotor links..., base body]
+            body_id = self._body_id[0]
+            off_w = d.body_pos_w[0, rotor_ids] - d.body_pos_w[0, body_id]  # world
+            if off_w.norm() < 1e-4:
+                return  # body pose not populated yet -- skip
+            q = conversions.quat_wxyz_to_xyzw(d.body_quat_w[0, body_id])
+            q = q.unsqueeze(0).expand(off_w.shape[0], 4)  # broadcast the base-body quat
+            off_b = so3.quat_rotate(so3.quat_conjugate(q), off_w)  # into body frame
+        except (AttributeError, IndexError, RuntimeError):
+            return  # can't read the structure here -- skip the check
+        want = torch.stack([rotor_xy[0].to(off_b), rotor_xy[1].to(off_b)], dim=-1)
+        if not torch.allclose(off_b[:, :2], want, atol=0.02):
+            got = [[round(v, 4) for v in p] for p in off_b[:, :2].tolist()]
+            exp = [[round(v, 4) for v in p] for p in want.tolist()]
+            raise ValueError(
+                f"rotor-link order mismatch: USD links' body-frame (x, y) {got} do not "
+                f"match the airframe rotor offsets {exp} (within 2 cm). The link order "
+                "must match the airframe geometry / action order."
+            )

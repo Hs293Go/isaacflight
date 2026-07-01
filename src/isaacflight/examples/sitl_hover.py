@@ -173,12 +173,15 @@ try:
         kappa=_IRIS_KAPPA,
         motor=InstantMotor(max_thrust),
     ).to(args.device)
+    # Force-at-links forms roll/pitch from the USD rotor-link positions -- here the
+    # racer USD's ~SourceOne offsets, NOT quad's iris geometry. Fine for hover (rates
+    # ~0); for exact iris dynamics switch --usd to the multi-body iris + drop the
+    # mass override (docs/FORCE_MODEL.md), then pass rotor_xy=quad.rotor_offsets.
     veh = ArticulationVehicle(
         robot,
         env_origins=torch.zeros(n, 3, device=args.device),
         dt=_DT,
         body_name="body",
-        plant=quad,
     )
     # Sensor noise -- enough that PX4 doesn't flag the held (constant) sensors as stale,
     # but small enough for a STABLE height estimate (the 0.5 m default GPS std fails the

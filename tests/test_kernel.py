@@ -1,7 +1,7 @@
 """Kernel unit tests -- torch-only, no sim boot.
 
 Covers the import boundary (the kernel must NOT pull isaaclab/isaacsim), the frame
-conversions, the QuadrotorPlant allocation, the State NED accessors, and the HoverTask.
+conversions, the control allocation, the State NED accessors, and the HoverTask.
 Run: env -u PYTHONPATH uv run --directory . pytest -q tests/test_kernel.py
 """
 
@@ -12,7 +12,6 @@ import torch
 import isaacflight
 from isaacflight import (
     Quadrotor,
-    QuadrotorPlant,
     conversions,
     so3,
 )
@@ -25,7 +24,7 @@ def test_kernel_imports_without_isaac():
     assert "isaaclab" not in sys.modules
     assert "isaacsim" not in sys.modules
     # the public surface is present
-    for name in ("Vehicle", "Task", "State", "Actuation", "QuadrotorPlant"):
+    for name in ("Vehicle", "Task", "State", "Actuation"):
         assert hasattr(isaacflight, name)
 
 
@@ -53,24 +52,6 @@ def test_quat_rotate_identity():
     v = torch.randn(4, 3)
     q = torch.tensor([0.0, 0.0, 0.0, 1.0]).expand(4, 4)
     assert torch.allclose(conversions.quat_rotate_xyzw(q, v), v, atol=1e-6)
-
-
-def test_plant_hover_is_pure_lift():
-    """Four equal thrusts -> collective +z force, zero torque."""
-    plant = QuadrotorPlant.sourceone_racer()
-    force, torque = plant(torch.ones(3, 4))
-    assert torch.allclose(force[:, :2], torch.zeros(3, 2), atol=1e-6)
-    assert torch.allclose(force[:, 2], torch.full((3,), 4.0), atol=1e-6)
-    assert torch.allclose(torque, torch.zeros(3, 3), atol=1e-6)
-
-
-def test_plant_differential_torque_signs():
-    """Heavier +y rotors roll (+x torque); heavier +x rotors pitch (-y torque)."""
-    plant = QuadrotorPlant.sourceone_racer()  # order (-x,-y),(+x,-y),(-x,+y),(+x,+y)
-    _, t_roll = plant(torch.tensor([[1.0, 1.0, 2.0, 2.0]]))  # +y heavy
-    assert t_roll[0, 0] > 0  # +x (roll)
-    _, t_pitch = plant(torch.tensor([[1.0, 2.0, 1.0, 2.0]]))  # +x heavy
-    assert t_pitch[0, 1] < 0  # -y (pitch)
 
 
 def test_state_ned_accessors():
@@ -178,7 +159,7 @@ def test_race_task_spawn_behind_random_gate():
 
 
 def test_quadrotor_linear_motor_and_twr():
-    """Quadrotor + InstantMotor: linear curve, no reaction, ~4:1 TWR; step -> wrench."""
+    """Quadrotor + InstantMotor: linear curve, no reaction, ~4:1 TWR; force-at-links."""
     quad = Quadrotor.sourceone_racer(max_thrust=4.6)  # InstantMotor
     a = torch.tensor([[-1.0, -1, -1, -1], [1.0, 1, 1, 1], [0.0, 0, 0, 0]])
     thrust, reaction = quad._motor.step(a, 0.01)
@@ -187,25 +168,25 @@ def test_quadrotor_linear_motor_and_twr():
     assert torch.allclose(thrust[1], torch.full((4,), 4.6), atol=1e-6)  # +1 -> max
     assert torch.allclose(thrust[2], torch.full((4,), 2.3), atol=1e-6)  # 0 -> half
     assert 3.5 < quad.thrust_to_weight(0.4724) < 4.5  # ~4:1 TWR at 0.472 kg
-    # step -> wrench: symmetric command -> pure +z collective, zero torque
-    force, torque = quad.step(torch.zeros(2, 4), 0.01)  # action 0 -> 2.3 N/rotor
-    assert torch.allclose(torque, torch.zeros(2, 3), atol=1e-6)
-    assert torch.allclose(force[:, 2], torch.full((2,), 9.2), atol=1e-3)  # 4 * 2.3
+    # force-at-links primitive: per-rotor thrust + yaw couple (no manual r x F mixing)
+    th, yaw = quad.thrusts(torch.zeros(2, 4), 0.01)  # action 0 -> 2.3 N/rotor
+    assert torch.allclose(th, torch.full((2, 4), 2.3), atol=1e-4)
+    assert torch.allclose(yaw, torch.zeros(2), atol=1e-6)  # symmetric -> 0 yaw couple
 
 
 def test_quadrotor_classical_motor_lag_and_dw_reaction():
     """Quadrotor + LaggedMotor: motor lag + the OQCRL dW yaw reaction (one airframe)."""
     q = Quadrotor.classical_racer(num_envs=2, device="cpu", max_thrust=4.6)
     dt = 0.01
-    # hover (action 0, w=0.5): collective 4*4.6*0.25 ~ m*g, symmetric -> 0 torque
-    f, t = q.step(torch.zeros(2, 4), dt)
-    assert torch.allclose(f[:, 2], torch.full((2,), 4.6), atol=1e-4)
-    assert torch.allclose(t, torch.zeros(2, 3), atol=1e-5)
-    # full-throttle step: the motor LAGS (w climbs 0.5 -> ~0.67, not instantly to 1.0)
+    # hover (action 0, w=0.5): per-rotor thrust 4.6*0.25, symmetric -> 0 yaw couple
+    th, yaw = q.thrusts(torch.zeros(2, 4), dt)
+    assert torch.allclose(th, torch.full((2, 4), 4.6 * 0.25), atol=1e-4)
+    assert torch.allclose(yaw, torch.zeros(2), atol=1e-5)
+    # full-throttle: the motor LAGS (w climbs 0.5 -> ~0.67, not instantly to 1.0)
     q.reset()
-    q.step(torch.ones(2, 4), dt)
+    q.thrusts(torch.ones(2, 4), dt)
     assert (q._motor._w > 0.5).all() and (q._motor._w < 0.9).all()
-    # differential throttle -> a nonzero dW yaw reaction (PhysX integrates it)
+    # differential throttle -> a nonzero dW yaw couple (PhysX adds r x F)
     q.reset()
-    _, t_yaw = q.step(torch.tensor([[1.0, -1.0, -1.0, 1.0]]).expand(2, 4), dt)
-    assert t_yaw[:, 2].abs().min() > 1e-3
+    _, yaw2 = q.thrusts(torch.tensor([[1.0, -1.0, -1.0, 1.0]]).expand(2, 4), dt)
+    assert yaw2.abs().min() > 1e-3

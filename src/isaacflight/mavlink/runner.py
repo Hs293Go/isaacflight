@@ -1,7 +1,7 @@
 """Px4LockstepRunner: the concrete single-vehicle SITL loop (kernel LockstepRunner).
 
 Drives ONE vehicle from a `Px4Backend`: read State -> run sensors -> feed the backend ->
-`backend.actuation()` (the timeout-aware lockstep exchange) -> airframe wrench -> apply
+`backend.actuation()` (the timeout-aware lockstep exchange) -> airframe thrust -> apply
 -> step physics. The blocking lockstep and its `LockstepTimeoutError` live HERE and, by
 the kernel's two-runner split, cannot reach the vectorized trainer. Isaac-free: the
 physics step is an injected callback, so the loop unit-tests with fakes + a loopback.
@@ -11,13 +11,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import torch
+
 from isaacflight.actuation import Actuation
 from isaacflight.runners import LockstepRunner
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-
-    import torch
 
     from isaacflight.mavlink.px4_backend import Px4Backend
     from isaacflight.quadrotor import Quadrotor
@@ -45,7 +45,7 @@ class Px4LockstepRunner(LockstepRunner):
 
         Args:
             vehicle: the kernel `Vehicle` (reads State, applies Actuation).
-            airframe: the `Quadrotor` -- turns PX4's `[-1,1]` action into a body wrench.
+            airframe: the `Quadrotor` -- PX4's `[-1,1]` -> per-rotor thrust + yaw.
             sensors: the `Sensor`s whose measurements feed the backend's HIL stream.
             backend: the `Px4Backend` (the autopilot round-trip).
             step_physics: advance the sim one step (injected -> keeps this Isaac-free).
@@ -67,7 +67,7 @@ class Px4LockstepRunner(LockstepRunner):
         return self._backend.wait_ready(timeout)
 
     def step(self) -> None:
-        """One SITL step: sensors -> backend -> airframe wrench -> physics."""
+        """One SITL step: sensors -> backend -> airframe force-at-links -> physics."""
         # Read BEFORE commit: read_state finite-diffs accel against the velocity latched
         # LAST step, so a physics step sits between the latch and this read. Committing
         # first (no physics between) makes accel identically 0 -- the IMU then reads a
@@ -83,12 +83,21 @@ class Px4LockstepRunner(LockstepRunner):
 
         actuation = self._backend.actuation()  # blocks for PX4 (timeout-aware)
         if actuation.rotor is not None:
-            force, torque = self._airframe.step(actuation.rotor, self._dt)
-            if self._external_wrench is not None:  # e.g. soft ground contact
-                ext_force, ext_torque = self._external_wrench(state)
-                force += ext_force
-                torque += ext_torque
-            self._vehicle.apply_actuation(Actuation(wrench=(force, torque)))
+            # Force-at-links (same path as the RL airframe): PX4's [-1,1] -> the motor's
+            # per-rotor thrust + yaw couple, applied at the rotor links + the body
+            # (plus any external wrench on the body).
+            thrust, yaw = self._airframe.thrusts(actuation.rotor, self._dt)
+            body_torque = torch.zeros((*thrust.shape[:-1], 3), device=thrust.device)
+            body_torque[..., 2] = yaw
+            body_force = None
+            if self._external_wrench is not None:  # e.g. soft ground contact + drag
+                body_force, ext_torque = self._external_wrench(state)
+                body_torque += ext_torque
+            self._vehicle.apply_actuation(
+                Actuation(
+                    rotor_thrust=thrust, body_force=body_force, body_torque=body_torque
+                )
+            )
         else:
             self._vehicle.apply_actuation(actuation)
         self._step_physics()

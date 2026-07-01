@@ -49,7 +49,6 @@ from isaacflight import (  # noqa: E402
     LocalPosition,
     LocalPositionNoiseConfig,
     PDController,
-    QuadrotorPlant,
 )
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
@@ -110,8 +109,12 @@ try:
     bid = int(robot.find_bodies("body")[0][0])
     inertia_full = robot.root_physx_view.get_inertias()[0, bid].reshape(3, 3)
     inertia = torch.diagonal(inertia_full).to(args.device).clamp_min(1e-6)
+    # SourceOne racer rotor layout (CAD arm offsets) for the control allocation.
+    rotor_x = (-0.1008, 0.1008, -0.1008, 0.1008)
+    rotor_y = (-0.0766, -0.0766, 0.0766, 0.0766)
     ctl = PDController(
-        plant=QuadrotorPlant.sourceone_racer().to(args.device),
+        rotor_x=rotor_x,
+        rotor_y=rotor_y,
         mass=mass,
         dt=_DT,
         inertia=inertia,
@@ -122,7 +125,6 @@ try:
         env_origins=torch.zeros(n, 3, device=args.device),
         dt=_DT,
         body_name="body",
-        plant=QuadrotorPlant.sourceone_racer().to(args.device),
     )
 
     # Estimation: a noisy IMU + GPS feeding a basic ESKF, init'd from the spawn pose.

@@ -1,9 +1,9 @@
 """Boot-smoke the ArticulationVehicle bridge against a live Isaac Lab sim.
 
 Boots Isaac Sim, spawns a single free-flyer Articulation, wraps it in
-`ArticulationVehicle` with a `QuadrotorPlant`, and runs a PAIRED control: hover thrust
+`ArticulationVehicle`, and runs a PAIRED control: hover thrust
 (mass*g/4 per rotor) vs zero thrust. Hover should hold altitude; zero should fall. That
-proves the State read (ENU-FLU + NED accessors) and the rotor->wrench apply path work
+proves the State read (ENU-FLU + NED accessors) and the force-at-links apply path work
 end-to-end through the kernel contracts -- the keystone before the DirectRLEnv runner.
 
 Isaac swallows stdout (carb owns the console), so results go to a file.
@@ -40,7 +40,7 @@ import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.sim import SimulationCfg, SimulationContext  # noqa: E402
 import torch  # noqa: E402
 
-from isaacflight import Actuation, QuadrotorPlant  # noqa: E402
+from isaacflight import Actuation  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 
@@ -72,7 +72,7 @@ def _run(thrust: float, robot: Articulation, veh: ArticulationVehicle):
     for _ in range(args.steps):
         veh.commit_step()
         cmd = torch.full((1, 4), thrust, device=robot.device)
-        veh.apply_actuation(Actuation(rotor=cmd))
+        veh.apply_actuation(Actuation(rotor_thrust=cmd))
         robot.write_data_to_sim()
         sim.step()
         robot.update(_DT)
@@ -92,7 +92,6 @@ try:
         env_origins=torch.zeros(n, 3, device=args.device),
         dt=_DT,
         body_name="body",
-        plant=QuadrotorPlant.sourceone_racer().to(args.device),
     )
 
     s0 = veh.read_state()

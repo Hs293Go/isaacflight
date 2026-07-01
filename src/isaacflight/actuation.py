@@ -19,8 +19,18 @@ class Actuation:
 
     Attributes:
         rotor: (..., n_rotors) per-rotor command (normalized motor / thrust); the plant
-          maps it to a body wrench (``set_external_force_and_torque``). None for
-          joint-only vehicles.
+          maps it to a body wrench (``set_external_force_and_torque``). DEPRECATED path
+          (manual mixing) -- prefer ``rotor_thrust``. None for joint-only vehicles.
+        rotor_thrust: (..., n_rotors) per-rotor thrust [N] applied as a +z FORCE AT EACH
+          ROTOR LINK (force-at-links); PhysX forms the r x F roll/pitch from the link
+          positions, so no manual moment-arm math. The favored, _apply_classical-style
+          path. Pairs with ``body_torque`` for the yaw couple a +z force can't make.
+        body_force: (..., 3) body-FLU force at the base COM (e.g. body drag / ground
+          contact), applied alongside the per-rotor ``rotor_thrust`` -- the part of a
+          force-at-links wrench that isn't a rotor thrust.
+        body_torque: (..., 3) body-FLU couple applied at the base body (the yaw reaction
+          -Sum yaw_i*(kappa*T_i + I_rotor*dW_i) -- no +z force makes yaw). Pairs
+          with ``rotor_thrust``.
         wrench: optional ``(force, torque)`` body-FLU wrench applied DIRECTLY (each
           (..., 3)), bypassing the rotor->plant map -- for a controller / effectiveness
           model that already produces a body wrench. Mutually exclusive with ``rotor``.
@@ -32,6 +42,9 @@ class Actuation:
     """
 
     rotor: torch.Tensor | None = None
+    rotor_thrust: torch.Tensor | None = None
+    body_force: torch.Tensor | None = None
+    body_torque: torch.Tensor | None = None
     wrench: tuple[torch.Tensor, torch.Tensor] | None = None
     joint_effort: torch.Tensor | None = None
     joint_position: torch.Tensor | None = None

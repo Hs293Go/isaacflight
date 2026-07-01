@@ -52,16 +52,14 @@ class _FakeVehicle:
 
 
 class _FakeAirframe:
-    """Stand-in `Quadrotor`: action -> a trivial body wrench (records the action)."""
+    """Stand-in `Quadrotor`: action -> (per-rotor thrust, yaw); records action."""
 
     def __init__(self):
         self.last_action = None
 
-    def step(self, action: torch.Tensor, dt: float):
+    def thrusts(self, action: torch.Tensor, dt: float):
         self.last_action = action
-        force = torch.zeros(1, 3)
-        force[:, 2] = action.sum()
-        return force, torch.zeros(1, 3)
+        return action, torch.zeros(action.shape[0])  # thrust = action; no yaw
 
 
 def _px4_actuator_bytes(throttle4):
@@ -72,7 +70,7 @@ def _px4_actuator_bytes(throttle4):
 
 
 def test_runner_step_drives_sensors_backend_airframe_and_physics():
-    """One step: read, sensors -> PX4, actuator -> airframe wrench -> apply -> step."""
+    """One step: read, sensors -> PX4, actuator -> force-at-links -> apply -> step."""
     sim, px4 = loopback_pair()
     codec = HilCodec()
     backend = Px4Backend(
@@ -100,17 +98,17 @@ def test_runner_step_drives_sensors_backend_airframe_and_physics():
     assert len(physics_steps) == 1
     # PX4 received the HIL sensor stream
     assert "HIL_SENSOR" in {m.get_type() for m in px4.recv()}
-    # actuator (throttle 0.5 -> action 0.0) reached the airframe, wrench was applied
+    # actuator (throttle 0.5 -> action 0.0) reached the airframe, force-at-links applied
     assert air.last_action is not None
     assert torch.allclose(air.last_action, torch.zeros(1, 4), atol=1e-6)
-    assert len(veh.applied) == 1 and veh.applied[0].wrench is not None
+    assert len(veh.applied) == 1 and veh.applied[0].rotor_thrust is not None
 
 
 def test_runner_adds_external_wrench_to_the_airframe_force():
-    """external_wrench (soft ground contact) adds to the airframe wrench before apply.
+    """external_wrench (soft ground contact) rides the body_force channel of the apply.
 
-    Locks down the hook used for ground contact -- a force the IMU then measures, vs a
-    post-hoc state clamp.
+    Locks down the hook used for ground contact -- a force the IMU then measures (now a
+    COM body_force alongside the per-rotor thrust), vs a post-hoc state clamp.
     """
     sim, px4 = loopback_pair()
     codec = HilCodec()
@@ -118,7 +116,7 @@ def test_runner_adds_external_wrench_to_the_airframe_force():
         LockstepSession(codec, sim, timeout=1.0), codec, home=GeodeticHome()
     )
     veh = _FakeVehicle(_state())
-    air = _FakeAirframe()  # force[:,2] = action.sum() (0 at throttle 0.5)
+    air = _FakeAirframe()  # thrust = action (0 at throttle 0.5)
     ground = (torch.tensor([[0.0, 0.0, 4.6]]), torch.zeros(1, 3))  # 4.6 N up
     runner = Px4LockstepRunner(
         vehicle=veh,
@@ -132,5 +130,6 @@ def test_runner_adds_external_wrench_to_the_airframe_force():
     px4.send(_px4_actuator_bytes([0.5, 0.5, 0.5, 0.5]))  # throttle 0.5 -> action 0
     runner.step()
 
-    applied_force, _ = veh.applied[0].wrench
-    assert torch.isclose(applied_force[0, 2], torch.tensor(4.6), atol=1e-5)  # 0 + 4.6
+    body_force = veh.applied[0].body_force
+    assert body_force is not None
+    assert torch.isclose(body_force[0, 2], torch.tensor(4.6), atol=1e-5)  # 4.6 N up
