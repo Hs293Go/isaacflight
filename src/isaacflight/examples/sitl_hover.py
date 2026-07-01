@@ -3,8 +3,15 @@
 The capstone of the SITL track. Boots Isaac, launches PX4, and runs `Px4LockstepRunner`
 over a real `ArticulationVehicle` + `Quadrotor`: PX4's actuator commands drive PhysX,
 and the motion feeds back as genuine `Imu`/`LocalPosition` -> HIL sensors -- closing the
-loop PX4 expects (unlike the synthetic `sitl_smoke`). A command link (udpin:14540) arms
-and commands AUTO.TAKEOFF; the verdict checks the TRUE position climbs.
+loop PX4 expects (unlike the synthetic `sitl_smoke`). A command link (14540) drives PX4;
+the verdict checks the TRUE position climbs.
+
+Two command modes over the same rig:
+  * default -- AUTO.TAKEOFF: the loop arms + `NAV_TAKEOFF`s to a fixed height (PX4 owns
+    the trajectory).
+  * `--offboard` -- OFFBOARD: a `Px4Commander` + `HoverPilot` stream position setpoints
+    the runner ticks each step; PX4's controllers track them (WE own the trajectory) --
+    the programmatic-control path (`docs/OFFBOARD.md`).
 
 The vehicle is PX4's own iris USD: force-at-links applies each rotor's thrust at its
 rotor-link, so PhysX forms roll/pitch from the iris's native mass/inertia/arms -- what
@@ -33,7 +40,13 @@ parser = argparse.ArgumentParser(description="PX4 SITL flies the Isaac drone (HI
 parser.add_argument("--usd", default=None, help="override the airframe spec's USD")
 parser.add_argument("--px4_dir", default=_PX4_DIR)
 parser.add_argument("--steps", type=int, default=4000, help="lockstep steps (16 s)")
-parser.add_argument("--arm_at", type=int, default=1000, help="step to arm + takeoff")
+parser.add_argument("--arm_at", type=int, default=1000, help="AUTO: step to arm")
+parser.add_argument("--offboard", action="store_true", help="OFFBOARD, not AUTO")
+parser.add_argument("--alt", type=float, default=1.5, help="offboard hover height [m]")
+parser.add_argument("--square", type=float, default=0.0, help="square side [m]")
+parser.add_argument(
+    "--prestream", type=int, default=1000, help="offboard setpoints before mode request"
+)
 parser.add_argument("--out", default="/tmp/isaacflight_sitl_hover.txt")  # noqa: S108
 parser.add_argument("--px4_log", default="/tmp/px4_sitl_hover.log")  # noqa: S108
 AppLauncher.add_app_launcher_args(parser)
@@ -47,7 +60,6 @@ import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext  # noqa: E402
 import omni.usd  # noqa: E402
 from pxr import Gf, Usd, UsdGeom, UsdPhysics  # noqa: E402
-from pymavlink import mavutil  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import (  # noqa: E402
@@ -62,10 +74,16 @@ from isaacflight.airframe import build_quadrotor, load_airframe  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 from isaacflight.mavlink import px4_commands  # noqa: E402
+from isaacflight.mavlink.command_link import Px4CommandLink  # noqa: E402
 from isaacflight.mavlink.hil import GeodeticHome, HilCodec  # noqa: E402
 from isaacflight.mavlink.lockstep import (  # noqa: E402
     LockstepSession,
     LockstepTimeoutError,
+)
+from isaacflight.mavlink.offboard import (  # noqa: E402
+    HoverPilot,
+    Px4Commander,
+    WaypointPilot,
 )
 from isaacflight.mavlink.px4_backend import Px4Backend  # noqa: E402
 from isaacflight.mavlink.px4_process import Px4Process  # noqa: E402
@@ -154,7 +172,7 @@ def log(msg: str) -> None:
 
 px4 = Px4Process(args.px4_dir, model="none_iris")
 transport = None
-cmd = None
+cmd_transport = None
 try:
     af = load_airframe("iris")  # conf/airframe/iris.yaml: USD + geometry + motor
     args.usd = args.usd or af.usd  # the airframe spec's USD, unless --usd overrides
@@ -208,7 +226,8 @@ try:
         session, codec, home=home, n_rotors=4, dt=_DT, device=args.device
     )
     px4.launch(log_path=args.px4_log)
-    cmd = mavutil.mavlink_connection("udpin:localhost:14540")  # arm/takeoff link
+    cmd_transport = MavutilTransport("udpin:localhost:14540")  # arm/takeoff link
+    cmd = Px4CommandLink(cmd_transport)
 
     # Decimate rendering to ~30 fps (physics stays 250 Hz). In WINDOWED mode, rendering
     # every physics step starves the lockstep -> jittery sensor cadence -> slow EKF
@@ -248,6 +267,34 @@ try:
         v_body = so3.quat_rotate(att_inv, state.linear_velocity)
         return -v_body * drag_coeff, zero3
 
+    # OFFBOARD: a pilot streams setpoints and Px4Commander drives the pre-stream ->
+    # OFFBOARD -> arm handshake; the runner ticks it each step. The command link is then
+    # owned by the commander, so the loop only READS it. None=AUTO. --square s flies a
+    # side-s square (climb to centre, the 4 corners, back to centre); else a hover.
+    commander = None
+    pilot = None
+    if args.offboard:
+        if args.square > 0.0:
+            h = args.square / 2.0  # half-side -> corners at (+-h, +-h)
+            route = [
+                (0.0, 0.0, args.alt),  # climb to centre first
+                (h, h, args.alt),
+                (-h, h, args.alt),
+                (-h, -h, args.alt),
+                (h, -h, args.alt),
+                (h, h, args.alt),  # close the square
+                (0.0, 0.0, args.alt),  # return to centre
+            ]
+            waypoints = torch.tensor(route, device=args.device)
+            # tolerance 0.3 m skips PX4's slow asymptotic final approach; a short dwell
+            # (40 steps ~ 0.16 s in-tolerance) settles the corner without stalling.
+            pilot = WaypointPilot(waypoints, tolerance=0.3, min_dwell_steps=40)
+        else:
+            pilot = HoverPilot(torch.tensor([0.0, 0.0, args.alt], device=args.device))
+        commander = Px4Commander(
+            cmd, pilot, prestream_steps=args.prestream, retry_steps=50
+        )
+
     runner = Px4LockstepRunner(
         vehicle=veh,
         airframe=quad,
@@ -256,17 +303,11 @@ try:
         step_physics=step_physics,
         dt=_DT,
         external_wrench=external_wrench,
+        commander=commander,
     )
     log(f"waiting for PX4 heartbeat: {runner.start(timeout=30.0)}")
-    cmd.wait_heartbeat(timeout=10)
-    # PX4 SITL defaults to system id 1; fall back to it if no cmd-link heartbeat.
-    tgt_sys = cmd.target_system or 1
-    tgt_comp = cmd.target_component or 1
-    log(f"cmd link: PX4 sys={tgt_sys} comp={tgt_comp}")
-
-    def send_cmd(command, params) -> None:
-        """Send a COMMAND_LONG (`params` is the 7-float list from `px4_commands`)."""
-        cmd.mav.command_long_send(tgt_sys, tgt_comp, command, 0, *params)
+    cmd.wait_heartbeat(timeout=10)  # learns PX4's sys/comp (defaults to 1/1)
+    log(f"cmd link: PX4 sys={cmd.target_system} comp={cmd.target_component}")
 
     armed = False
     takeoff_sent = False
@@ -274,8 +315,6 @@ try:
     max_alt = 0.0
     px4_alt = 0.0  # PX4's EKF height estimate (up [m]); LOCAL_POSITION_NED is z-down
     px4_vz = 0.0  # PX4's EKF vertical velocity estimate (up [m/s])
-    acks = []
-    seen_status: set = set()
     for k in range(args.steps):
         try:
             runner.step()
@@ -287,47 +326,44 @@ try:
         z = float(veh.read_state().position[0][2])
         max_alt = max(max_alt, z)
 
-        while (m := cmd.recv_match(blocking=False)) is not None:
-            mtype = m.get_type()
-            if mtype == "HEARTBEAT":
-                _arm = mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
-                now_armed = bool(m.base_mode & _arm)
-                if now_armed and not armed:  # just armed -> start the post-arm wait
-                    arm_step = k
-                if armed and not now_armed:  # disarmed -> re-send takeoff next arm
-                    takeoff_sent = False
-                armed = now_armed
-            elif mtype == "COMMAND_ACK":
-                acks.append((m.command, m.result))
-            elif mtype == "LOCAL_POSITION_NED":  # PX4's EKF estimate (NED -> up)
-                px4_alt = -float(m.z)
-                px4_vz = -float(m.vz)
-            elif mtype == "STATUSTEXT":  # PX4's preflight-failure reasons
-                txt = m.text.strip() if isinstance(m.text, str) else m.text
-                if txt and txt not in seen_status:
-                    seen_status.add(txt)
+        if args.offboard:
+            # The commander (ticked in runner.step) OWNS the link -- it streams
+            # setpoints, pumps telemetry, and drives the pre-stream -> OFFBOARD -> arm
+            # FSM. The loop only READS it (a second pump here would steal its messages).
+            armed = cmd.armed
+            if cmd.local_ned is not None:  # PX4's EKF estimate (NED -> up)
+                px4_alt = -cmd.local_ned[2]
+                px4_vz = -cmd.local_ned[5]
+            if commander.last_status is not None:
+                for txt in commander.last_status.new_statustexts:
                     log(f"STATUS: {txt}")
+        else:
+            # AUTO.TAKEOFF: pump our ~1 Hz GCS heartbeat (PX4 blocks arming with no
+            # control source) + telemetry, then issue mode/arm/takeoff.
+            status = cmd.pump()
+            now_armed = status.armed
+            if now_armed and not armed:  # just armed -> start the post-arm wait
+                arm_step = k
+            if armed and not now_armed:  # disarmed -> re-send takeoff next arm
+                takeoff_sent = False
+            armed = now_armed
+            if status.local_ned is not None:  # PX4's EKF estimate (NED -> up)
+                px4_alt = -status.local_ned[2]
+                px4_vz = -status.local_ned[5]
+            for txt in status.new_statustexts:  # PX4's preflight-failure reasons
+                log(f"STATUS: {txt}")
+            # Arm is TEMPORARILY_REJECTED until the EKF settles, so re-issue mode + arm
+            # every 50 steps until it takes; once armed, command the takeoff once.
+            if k >= args.arm_at and not armed and k % 50 == 0:
+                cmd.send_command(*px4_commands.auto_takeoff_mode())
+                cmd.send_command(*px4_commands.arm())
+            if armed and not takeoff_sent and k >= arm_step + 25:  # just after arming
+                # NAV_TAKEOFF with the CURRENT lat/lon (not 0,0 null island) + AMSL alt.
+                cmd.send_command(*px4_commands.nav_takeoff(home, 2.5))
+                takeoff_sent = True
+                log(f"ARMED at k={k} -> takeoff commanded")
 
-        if k % 100 == 0:  # present ourselves as a GCS -- PX4 blocks arming with no
-            cmd.mav.heartbeat_send(  # control source (no RC, no GCS heartbeat)
-                mavutil.mavlink.MAV_TYPE_GCS,
-                mavutil.mavlink.MAV_AUTOPILOT_INVALID,
-                0,
-                0,
-                0,
-            )
-
-        # Arm is TEMPORARILY_REJECTED until the EKF settles, so re-issue mode + arm
-        # every 50 steps until it takes; once armed, command the takeoff once.
-        if k >= args.arm_at and not armed and k % 50 == 0:
-            send_cmd(*px4_commands.auto_takeoff_mode())
-            send_cmd(*px4_commands.arm())
-        if armed and not takeoff_sent and k >= arm_step + 25:  # just after arming
-            # NAV_TAKEOFF with the CURRENT lat/lon (not 0,0 null island) + AMSL alt.
-            send_cmd(*px4_commands.nav_takeoff(home, 2.5))
-            takeoff_sent = True
-            log(f"ARMED at k={k} -> takeoff commanded")
-        if k % 250 == 0 and k >= args.arm_at:
+        if k % 250 == 0:
             st = veh.read_state()
             p = st.position[0].tolist()
             v = st.linear_velocity[0].tolist()
@@ -335,17 +371,33 @@ try:
             rpy = [x * 57.3 for x in euler]
             ctl = backend.last_controls or []
             thr = [round(c, 2) for c in ctl[:4]]
+            phase = f" phase={commander.state}" if args.offboard else ""
+            if args.square > 0.0:  # which square corner we're chasing
+                phase += f" wp={pilot.index}/{pilot.num_waypoints - 1}"
             log(
-                f"k={k} armed={armed} "
+                f"k={k} armed={armed}{phase} "
                 f"pos=({p[0]:+.2f},{p[1]:+.2f},{p[2]:+.2f}) "
                 f"vel=({v[0]:+.2f},{v[1]:+.2f},{v[2]:+.2f}) "
                 f"rpy=({rpy[0]:+.1f},{rpy[1]:+.1f},{rpy[2]:+.1f}) thr={thr} "
                 f"px4=(z{px4_alt:+.2f},vz{px4_vz:+.2f})"  # EKF estimate vs true z/vz
             )
 
-    ok = max_alt > 0.6
-    log(f"max_alt={max_alt:.2f} armed_seen={armed} acks={acks}")
-    log(f"[{'OK' if ok else 'FAIL'}] PX4-flown takeoff climbed (>0.6 m)={ok}")
+        if args.offboard and args.square > 0.0 and pilot.done:  # route done -> stop
+            log(f"route complete at k={k}")
+            break
+
+    if args.offboard and args.square > 0.0:  # flew OFFBOARD AND completed the route
+        ok = commander.ready and pilot.done and max_alt > args.alt * 0.6
+        wp = f"{pilot.index}/{pilot.num_waypoints - 1}"
+        target = f"offboard square (wp={wp} done={pilot.done})"
+    elif args.offboard:  # entered OFFBOARD + armed AND climbed toward the setpoint
+        ok = commander.ready and max_alt > args.alt * 0.6
+        target = f"offboard hover (state={commander.state}, >{args.alt * 0.6:.1f} m)"
+    else:
+        ok = max_alt > 0.6
+        target = "takeoff climbed (>0.6 m)"
+    log(f"max_alt={max_alt:.2f} armed_seen={armed} acks={cmd.acks}")
+    log(f"[{'OK' if ok else 'FAIL'}] PX4-flown {target}={ok}")
 except Exception as e:
     import traceback
 
@@ -356,8 +408,8 @@ finally:
     px4.kill()
     if transport is not None:
         transport.close()
-    if cmd is not None:
-        cmd.close()
+    if cmd_transport is not None:
+        cmd_transport.close()
 
 print("\n".join(lines), flush=True)
 sim_app.close()

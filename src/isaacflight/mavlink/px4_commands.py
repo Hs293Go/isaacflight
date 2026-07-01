@@ -35,6 +35,17 @@ def auto_takeoff_mode() -> tuple[int, list[float]]:
     return _M.MAV_CMD_DO_SET_MODE, [base, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0]
 
 
+def offboard_mode() -> tuple[int, list[float]]:
+    """`MAV_CMD_DO_SET_MODE` -> PX4 OFFBOARD (main mode OFFBOARD=6, no sub-mode).
+
+    PX4 only accepts this once a setpoint stream is already arriving at >=2 Hz for >=1 s
+    (the offboard session pre-streams first). Confirm it took by reading the autopilot
+    HEARTBEAT's `custom_mode` (main byte == 6).
+    """
+    base = float(_M.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED)
+    return _M.MAV_CMD_DO_SET_MODE, [base, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+
 def nav_takeoff(home: GeodeticHome, climb_m: float) -> tuple[int, list[float]]:
     """`MAV_CMD_NAV_TAKEOFF` at the home lat/lon (NOT 0,0) and AMSL altitude.
 

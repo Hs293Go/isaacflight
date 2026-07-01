@@ -62,6 +62,16 @@ class _FakeAirframe:
         return action, torch.zeros(action.shape[0])  # thrust = action; no yaw
 
 
+class _FakeCommander:
+    """Stand-in `Px4Commander`: records each (state, t) tick from the runner."""
+
+    def __init__(self):
+        self.calls: list = []
+
+    def update(self, state, t: float) -> None:
+        self.calls.append((state, t))
+
+
 def _px4_actuator_bytes(throttle4):
     mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
     return mav.hil_actuator_controls_encode(
@@ -133,3 +143,32 @@ def test_runner_adds_external_wrench_to_the_airframe_force():
     body_force = veh.applied[0].body_force
     assert body_force is not None
     assert torch.isclose(body_force[0, 2], torch.tensor(4.6), atol=1e-5)  # 4.6 N up
+
+
+def test_runner_ticks_the_offboard_commander_with_state_and_sim_time():
+    """The offboard outer loop is ticked once per step with the state + sim time."""
+    sim, px4 = loopback_pair()
+    codec = HilCodec()
+    backend = Px4Backend(
+        LockstepSession(codec, sim, timeout=1.0), codec, home=GeodeticHome()
+    )
+    veh = _FakeVehicle(_state())
+    commander = _FakeCommander()
+    runner = Px4LockstepRunner(
+        vehicle=veh,
+        airframe=_FakeAirframe(),
+        sensors=[Imu(num_envs=1, device="cpu")],
+        backend=backend,
+        step_physics=lambda: None,
+        dt=0.004,
+        commander=commander,
+    )
+    px4.send(_px4_actuator_bytes([0.5, 0.5, 0.5, 0.5]))
+    runner.step()
+    px4.send(_px4_actuator_bytes([0.5, 0.5, 0.5, 0.5]))
+    runner.step()
+
+    assert len(commander.calls) == 2
+    (state0, t0), (_state1, t1) = commander.calls
+    assert state0 is veh.read_state()  # ticked with the state read this step
+    assert (t0, t1) == pytest.approx((0.0, 0.004))  # sim time advances by dt

@@ -19,6 +19,7 @@ from isaacflight.runners import LockstepRunner
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from isaacflight.mavlink.offboard import Px4Commander
     from isaacflight.mavlink.px4_backend import Px4Backend
     from isaacflight.quadrotor import Quadrotor
     from isaacflight.sensors import Sensor
@@ -40,6 +41,7 @@ class Px4LockstepRunner(LockstepRunner):
         dt: float,
         external_wrench: Callable[[State], tuple[torch.Tensor, torch.Tensor]]
         | None = None,
+        commander: Px4Commander | None = None,
     ):
         """Wire the loop.
 
@@ -53,6 +55,10 @@ class Px4LockstepRunner(LockstepRunner):
             external_wrench: optional `(state) -> (force, torque)` added to the airframe
                 wrench BEFORE the physics step -- a soft ground contact the IMU then
                 measures as a real force, unlike a pose clamp that spikes it.
+            commander: optional offboard `Px4Commander` -- the OUTER loop. Ticked once
+                per step (after the HIL apply) with the current state + sim time, so it
+                streams setpoints and drives the arm/OFFBOARD handshake at the lockstep
+                cadence. None for the plain HIL path (PX4 flown by a GCS/AUTO instead).
         """
         self._vehicle = vehicle
         self._airframe = airframe
@@ -61,6 +67,8 @@ class Px4LockstepRunner(LockstepRunner):
         self._step_physics = step_physics
         self._dt = dt
         self._external_wrench = external_wrench
+        self._commander = commander
+        self._step = 0
 
     def start(self, timeout: float = 10.0) -> bool:
         """Wait for PX4's first heartbeat before the first lockstep step."""
@@ -100,4 +108,11 @@ class Px4LockstepRunner(LockstepRunner):
             )
         else:
             self._vehicle.apply_actuation(actuation)
+
+        # Offboard outer loop: stream the pilot's setpoint + advance the arm/OFFBOARD
+        # FSM at the sim-step cadence (so OFFBOARD stays alive in sim time, lockstep).
+        # Uses the state read this step; the command link is separate from the HIL link.
+        if self._commander is not None:
+            self._commander.update(state, self._step * self._dt)
+        self._step += 1
         self._step_physics()
