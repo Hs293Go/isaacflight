@@ -87,6 +87,11 @@ class ArticulationVehicle(Vehicle):
 
     def apply_actuation(self, actuation: Actuation) -> None:
         """Apply the rotor wrench (via the plant) and any joint efforts/positions."""
+        if actuation.wrench is not None:  # direct body-FLU wrench (effectiveness model)
+            force, torque = actuation.wrench
+            self._art.set_external_force_and_torque(
+                force.unsqueeze(1), torque.unsqueeze(1), body_ids=self._body_id
+            )
         if actuation.rotor is not None and self._plant is not None:
             force, torque = self._plant(actuation.rotor)
             self._art.set_external_force_and_torque(

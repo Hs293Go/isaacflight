@@ -12,3 +12,6 @@ wheels/
 # Generated Isaac Sim / Isaac Lab LSP overlay (symlinks into .venv; rebuild via
 # scripts/gen_isaac_lsp.py after every `uv sync`). ty.toml IS committed.
 .lsp/
+
+# RL training output (rsl_rl checkpoints + tensorboard runs)
+train_out/

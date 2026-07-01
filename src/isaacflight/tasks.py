@@ -8,10 +8,12 @@ comes next. Kept torch-only (no isaaclab) so it imports/unit-tests without a sim
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
 
+from isaacflight import so3
 from isaacflight.state import State
 from isaacflight.task import Task
 
@@ -26,8 +28,13 @@ class HoverTask(Task):
         target: tuple[float, float, float] = (0.0, 0.0, 1.5),
         bound: float = 8.0,
         floor: float = 0.1,
+        alive: float = 0.5,
+        pos_weight: float = 2.0,
+        pos_scale: float = 0.8,
+        vel_weight: float = 0.1,
+        spin_weight: float = 0.05,
     ):
-        """Configure the hover target and the out-of-bounds box.
+        """Configure the hover target, the out-of-bounds box, and the reward weights.
 
         Args:
             num_envs: env batch size.
@@ -35,11 +42,21 @@ class HoverTask(Task):
             target: ENU position to hold [m] (env-local).
             bound: terminate if more than `bound` m from target [m].
             floor: terminate if ENU z drops below `floor` m (ground hit).
+            alive: per-step survival bonus (the anti-suicide term, see `reward`).
+            pos_weight: weight on the bounded proximity bonus.
+            pos_scale: tanh length scale of the proximity bonus [m] (smaller = sharper).
+            vel_weight: weight on the linear-speed penalty.
+            spin_weight: weight on the angular-speed penalty.
         """
         self._n = num_envs
         self._target = torch.tensor(target, device=device)
         self._bound = bound
         self._floor = floor
+        self._alive = alive
+        self._pos_weight = pos_weight
+        self._pos_scale = pos_scale
+        self._vel_weight = vel_weight
+        self._spin_weight = spin_weight
 
     OBS_DIM = 13  # rel_pos(3) + lin_vel(3) + attitude(4) + ang_vel(3)
 
@@ -51,10 +68,29 @@ class HoverTask(Task):
         )
 
     def reward(self, state: State) -> torch.Tensor:
-        """Negative distance to target, with a light spin penalty for a stable hold."""
+        """Positive-dominant hover reward: alive + proximity bonus - velocity penalties.
+
+        Deliberately NOT raw -distance. An all-negative reward plus episode
+        termination makes *dying* optimal -- ending the episode stops the negative
+        accumulation, and a terminated step does not bootstrap a future value. PPO
+        duly learned to crash on spawn (mean episode length collapsed 227 -> ~52
+        steps; "reward" rose only by dying sooner). The fix is the standard Isaac Lab
+        quadcopter recipe: a bounded *positive* proximity bonus (steep near the target
+        via tanh) plus a per-step alive bonus, so sustained hover at the target is the
+        high-return strategy and a crash forfeits all that future reward. Light linear-
+        and angular-speed penalties buy the anticipatory braking a tight hold needs
+        (null position AND velocity together).
+        """
         dist = torch.linalg.norm(self._target - state.position, dim=-1)
+        speed = torch.linalg.norm(state.linear_velocity, dim=-1)
         spin = torch.linalg.norm(state.angular_velocity, dim=-1)
-        return -dist - 0.1 * spin
+        proximity = 1.0 - torch.tanh(dist / self._pos_scale)  # (0,1], sharp near goal
+        return (
+            self._alive
+            + self._pos_weight * proximity
+            - self._vel_weight * speed
+            - self._spin_weight * spin
+        )
 
     def done(self, state: State) -> torch.Tensor:
         """Crashed if below the floor or outside the box around the target."""
@@ -65,3 +101,245 @@ class HoverTask(Task):
     def reset(self, env_ids: Any = None) -> None:
         """No task-internal episode state; the env writes the spawn pose."""
         _ = env_ids
+
+
+# Default placeholder loop (ENU): a 4-gate diamond ahead of the (0,0,1.5) spawn, so the
+# craft starts behind gate 0 and flies the loop. Geometry is a SCAFFOLD stand-in (like
+# IDR's square placeholder that train.py overrides with figure8.yaml); the *rules* below
+# port isaacrace.course.RaceCourse. yaw is the ENU gate-facing heading (about +z).
+_DEFAULT_GATE_POS = ((2.0, 0.0, 1.5), (4.0, 2.0, 1.5), (2.0, 4.0, 1.5), (0.0, 2.0, 1.5))
+_DEFAULT_GATE_YAW = (0.0, 1.5707963, 3.1415927, -1.5707963)  # +x, +y, -x, -y
+
+
+def _rotate_into_gate(yaw: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+    """Rotate a world XY vector into the gate frame (x-axis along the gate normal).
+
+    R(-yaw) @ xy -- the inverse of the gate's yaw about +z; mirrors IDR's
+    course_torch._angle_rotate_point(yaw, ., inverse=True).
+    """
+    c, s = torch.cos(yaw), torch.sin(yaw)
+    rx = c * xy[..., 0] + s * xy[..., 1]
+    ry = -s * xy[..., 0] + c * xy[..., 1]
+    return torch.stack([rx, ry], dim=-1)
+
+
+def _to_gate_frame(yaw: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    """Express a world ENU 3-vector in the gate frame (rotate xy by -yaw, keep z)."""
+    return torch.cat([_rotate_into_gate(yaw, v[..., :2]), v[..., 2:3]], dim=-1)
+
+
+def _wrap_to_pi(a: torch.Tensor) -> torch.Tensor:
+    """Wrap angles (rad) to [-pi, pi]."""
+    return (a + torch.pi) % (2 * torch.pi) - torch.pi
+
+
+class RaceTask(Task):
+    """Fly an ordered gate course; reward = closing-distance progress + gate bonus.
+
+    A torch-native, batched port of `isaacrace.course.RaceCourse` (IDR), worked in the
+    kernel-native ENU frame: each env tracks its next `target_gate`, scores the per-step
+    closing distance to it, and on crossing the gate plane *within the window* banks a
+    bonus and advances the target (the gate loops). Crash (ground / out-of-bounds / a
+    gate collision) ends the episode with a negative `CRASH_REWARD` -- the penalty is on
+    death, not on living, dodging the all-negative "suicide" mode (see `HoverTask`).
+    """
+
+    OBS_DIM = 16  # gate-frame: rel_pos(3) + vel(3) + roll/pitch/yaw_rel(3)
+    #             + body_rates(3) + next_gate_rel(pos 3 + yaw 1)
+    CRASH_REWARD = -10.0  # reward on crash; traces to IDR RaceCourse.CRASH_REWARD
+    RATE_PENALTY = 0.001  # reward -= this * |body rates|; IDR RaceCourse.RATE_PENALTY
+
+    def __init__(
+        self,
+        num_envs: int,
+        device: torch.device | str,
+        gate_pos: tuple[tuple[float, float, float], ...] = _DEFAULT_GATE_POS,
+        gate_yaw: tuple[float, ...] = _DEFAULT_GATE_YAW,
+        gate_size: float = 1.5,
+        gate_bonus: float = 10.0,
+        bound_xy: float = 10.0,
+        bound_z: float = 6.0,
+        collide_crash: bool = False,
+        dist_back: float = 1.0,
+        vel_bound: float = 0.5,
+        tilt_bound: float = math.pi / 9,
+        rate_bound: float = 0.1,
+    ):
+        """Build the gate geometry (ENU) and the per-env race state.
+
+        Args:
+            num_envs: env batch size.
+            device: tensor device.
+            gate_pos: ordered ENU gate centers [m].
+            gate_yaw: per-gate ENU facing heading [rad] (gate normal = [cos, sin, 0]).
+            gate_size: gate window full-width [m] (pass requires |pos - gate| < size/2).
+            gate_bonus: reward banked per gate passed (the racing incentive). Default 10
+                to match IDR's train.py; a weak bonus lets crashes dominate the return.
+            bound_xy: |x|,|y| arena half-extent for out-of-bounds [m].
+            bound_z: ceiling for out-of-bounds [m] (floor is z < 0).
+            collide_crash: if True, crossing the gate's (infinite) plane OUTSIDE the
+                window is a fatal collision (IDR's strict semantics). Default False for
+                the scaffold: that plane is an infinite "wall" the policy learns to
+                avoid, so it never attempts a gate -- off-window crossings are no-ops
+                here and the progress reward pulls the craft through the window instead.
+            dist_back: spawn distance behind the target gate along -normal [m] (IDR).
+            vel_bound: spawn DR -- uniform +/- on each ENU velocity component [m/s].
+            tilt_bound: spawn DR -- uniform +/- on roll and pitch [rad].
+            rate_bound: spawn DR -- uniform +/- on each body rate [rad/s].
+        """
+        self._n = num_envs
+        dev = device
+        self._gate_pos = torch.tensor(gate_pos, device=dev)  # (G, 3)
+        self._gate_yaw = torch.tensor(gate_yaw, device=dev)  # (G,) ENU facing heading
+        yaw = self._gate_yaw
+        self._gate_normal = torch.stack(
+            [yaw.cos(), yaw.sin(), torch.zeros_like(yaw)], dim=-1
+        )  # (G, 3) ENU gate-facing unit normal
+        self._num_gates = self._gate_pos.shape[0]
+        self._gate_size = gate_size
+        self._gate_bonus = gate_bonus
+        self._bound_xy = bound_xy
+        self._bound_z = bound_z
+        self._collide_crash = collide_crash
+        self._dist_back = dist_back
+        self._vel_bound = vel_bound
+        self._tilt_bound = tilt_bound
+        self._rate_bound = rate_bound
+
+        z = torch.zeros(num_envs, device=dev)
+        self._target_gate = z.long()  # next gate to pass, per env
+        self._gates_passed = z.long()  # per-episode count
+        self._pos_old = torch.zeros((num_envs, 3), device=dev)  # latched in pre_step
+        # transition caches (filled by post_step, read by reward/done)
+        self._progress = z.clone()
+        self._passed = z.bool()
+        self._crashed = z.bool()
+
+    def pre_step(self, state: State) -> None:
+        """Latch the pre-physics ENU position for the closing-distance progress."""
+        self._pos_old = state.position.clone()
+
+    def post_step(self, state: State) -> None:
+        """Score progress, detect gate pass/collision, advance target, flag crashes."""
+        pos_new = state.position
+        gp = self._gate_pos[self._target_gate]  # (n, 3)
+        self._progress = torch.linalg.norm(
+            self._pos_old - gp, dim=-1
+        ) - torch.linalg.norm(pos_new - gp, dim=-1)
+
+        passed, collided = self._gate_passed(self._pos_old, pos_new)
+        self._passed = passed
+        self._gates_passed += passed.long()
+        self._target_gate = torch.where(
+            passed, (self._target_gate + 1) % self._num_gates, self._target_gate
+        )
+        crashed = self._out_of_bounds(pos_new)
+        if self._collide_crash:
+            crashed |= collided
+        self._crashed = crashed
+
+    def _gate_passed(
+        self, pos_old: torch.Tensor, pos_new: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """(passed, collided): crossed the gate plane, inside / outside the window."""
+        gp = self._gate_pos[self._target_gate]
+        nrm = self._gate_normal[self._target_gate]
+        proj_old = ((pos_old[..., :2] - gp[..., :2]) * nrm[..., :2]).sum(dim=-1)
+        proj_new = ((pos_new[..., :2] - gp[..., :2]) * nrm[..., :2]).sum(dim=-1)
+        crossed = (proj_old < 0) & (proj_new > 0)
+        in_window = (torch.abs(pos_new - gp) < self._gate_size / 2).all(dim=-1)
+        return crossed & in_window, crossed & ~in_window
+
+    def _out_of_bounds(self, pos: torch.Tensor) -> torch.Tensor:
+        """Below ground or outside the arena box (ENU)."""
+        ground = pos[..., 2] < 0.0
+        oob = (torch.abs(pos[..., 0:2]) > self._bound_xy).any(dim=-1) | (
+            pos[..., 2] > self._bound_z
+        )
+        return ground | oob
+
+    def observation(self, state: State) -> torch.Tensor:
+        """Gate-frame state: pose + velocity rotated into the target-gate frame.
+
+        Ported from IDR's course_torch.build_obs, ENU-native. Rotating into the target
+        gate's frame makes the obs gate-INVARIANT, so one learned "thread the window"
+        behaviour transfers to every gate (world-frame obs forced the policy to relearn
+        it per gate orientation -- the mean_gates~1.7 cap). Layout (16): gate-frame rel
+        position (3) + gate-frame velocity (3) + roll / pitch / gate-relative yaw (3) +
+        body rates (3) + the next gate in this gate's frame (pos 3 + yaw 1).
+        """
+        tg = self._target_gate
+        gp, gy = self._gate_pos[tg], self._gate_yaw[tg]
+        nxt = (tg + 1) % self._num_gates
+
+        rel = _to_gate_frame(gy, state.position - gp)
+        vel = _to_gate_frame(gy, state.linear_velocity)
+
+        euler = so3.quat_to_euler(state.attitude)  # roll, pitch, yaw (ENU heading)
+        att = torch.stack(
+            [euler[..., 0], euler[..., 1], _wrap_to_pi(euler[..., 2] - gy)], dim=-1
+        )
+
+        nxt_pos = _to_gate_frame(gy, self._gate_pos[nxt] - gp)
+        nxt_yaw = _wrap_to_pi(self._gate_yaw[nxt] - gy)[..., None]
+        return torch.cat(
+            [rel, vel, att, state.angular_velocity, nxt_pos, nxt_yaw], dim=-1
+        )
+
+    def reward(self, state: State) -> torch.Tensor:
+        """Progress + gate bonus - rate penalty; crash overrides with CRASH_REWARD."""
+        spin = torch.linalg.norm(state.angular_velocity, dim=-1)
+        base = (
+            self._progress
+            + self._gate_bonus * self._passed.float()
+            - self.RATE_PENALTY * spin
+        )
+        return torch.where(self._crashed, base.new_tensor(self.CRASH_REWARD), base)
+
+    def done(self, state: State) -> torch.Tensor:
+        """Crashed (ground / out-of-bounds / collision); the loop never 'finishes'."""
+        _ = state
+        return self._crashed
+
+    def metrics(self) -> dict[str, torch.Tensor]:
+        """Per-env gates passed this episode (the headline racing diagnostic)."""
+        return {"gates_passed": self._gates_passed.float()}
+
+    def initial_state(self, env_ids: Any) -> dict[str, torch.Tensor]:
+        """Spawn behind a random gate with randomized velocity / tilt / yaw / rates.
+
+        IDR's training spawn (course_torch.sample_spawn): distribute starts across ALL
+        gates every reset (target = that gate) so the policy practices the whole course,
+        AND randomize the state -- full +/-pi yaw plus modest velocity, tilt, and body
+        rates -- so it learns a heading-invariant gate approach, not just the clean
+        origin->gate-0 line. Without varied starts the gate-frame obs cannot pay off.
+        Returns env-local ENU spawn; velocities are WORLD-frame (what the runner writes
+        via write_root_velocity_to_sim). Bounds trace to IDR's RandomSpawnConfig.
+        """
+        dev = self._gate_pos.device
+        n = int(env_ids.shape[0]) if torch.is_tensor(env_ids) else len(env_ids)
+        g = torch.randint(0, self._num_gates, (n,), device=dev)
+        self._target_gate[env_ids] = g  # head through the gate just ahead of the spawn
+        pos = self._gate_pos[g] - self._dist_back * self._gate_normal[g]
+
+        def u(*shape: int) -> torch.Tensor:
+            return torch.rand(shape, device=dev) * 2.0 - 1.0  # uniform [-1, 1)
+
+        rpy = torch.stack(
+            [u(n) * self._tilt_bound, u(n) * self._tilt_bound, u(n) * torch.pi], dim=-1
+        )
+        return {
+            "position": pos,
+            "attitude": so3.euler_to_quat(rpy),  # xyzw
+            "linear_velocity": u(n, 3) * self._vel_bound,
+            "angular_velocity": u(n, 3) * self._rate_bound,
+        }
+
+    def reset(self, env_ids: Any = None) -> None:
+        """Reset per-episode race state (target gate, count, caches) for `env_ids`."""
+        idx = slice(None) if env_ids is None else env_ids
+        self._target_gate[idx] = 0
+        self._gates_passed[idx] = 0
+        self._progress[idx] = 0.0
+        self._passed[idx] = False
+        self._crashed[idx] = False

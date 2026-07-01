@@ -19,6 +19,7 @@ from isaacflight.backends import Backend
 from isaacflight.control import PDController
 from isaacflight.eskf import Eskf, EskfConfig
 from isaacflight.plant import QuadrotorPlant
+from isaacflight.quadrotor import Quadrotor
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
 from isaacflight.sensors import (
     Imu,
@@ -48,6 +49,7 @@ __all__ = [
     "LocalPositionNoiseConfig",
     "LockstepRunner",
     "PDController",
+    "Quadrotor",
     "QuadrotorPlant",
     "Runner",
     "Sensor",

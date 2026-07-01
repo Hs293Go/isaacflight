@@ -9,19 +9,37 @@ curated/squashed in parallel; trust the code state.)
 A torch-native, Isaac-Lab-first framework kernel that **boots and flies**:
 
 - **Kernel** (torch-only, imports without the sim): `State` + frames, the `Vehicle` /
-  `Sensor` / `Backend` / `Task` / `Runner` ABCs, `Actuation`, `QuadrotorPlant`,
-  `PDController`, `HoverTask`, and the math libs `conversions` + `so3`.
+  `Sensor` / `Backend` / `Task` / `Runner` ABCs (`Task` now has `pre_step`/`post_step`
+  lifecycle hooks), `Actuation`, `QuadrotorPlant`, `PDController`, `HoverTask`, `RaceTask`
+  (gate-progress, ported from IDR), and the math libs `conversions` + `so3`.
 - **Lab** (isaaclab impls): `ArticulationVehicle`, `LabVectorizedEnv` (kernel composed into
-  a `DirectRLEnv`).
+  a `DirectRLEnv`; task-pluggable via `cfg.task` = "hover" | "race", same loop).
 - **Examples**: `pd_hover` (PD geometric controller flying one racer — **verified live**:
   climbs to hover, holds, tracks a lateral setpoint step), `smoke` (vehicle bridge),
-  `smoke_runner` (the RL env construct+step on `cuda:0`).
-- **Tests**: 33 pass (`test_kernel` incl. the Isaac-free import boundary, `test_conversions`,
-  `test_so3` — 14, scipy oracle). Whole package ruff-clean.
+  `smoke_runner` (the RL env construct+step on `cuda:0`), and `train`/`play` — **real RL
+  training**: rsl_rl PPO over `LabVectorizedEnv`, configured via OmegaConf (`_config.py`
+  `RunCfg` + `_builders.py`; dotted `key=value` CLI overrides).
+- **Tests**: 38 pass (`test_kernel` incl. the Isaac-free import boundary + Hover/Race task
+  rules, `test_conversions`, `test_so3` — 14, `test_examples_config`). Whole package
+  ruff-clean (incl. the prek hook's ruff 0.15.12 preview).
 
 Verified live (headless boots): vehicle bridge (hover holds vs zero-thrust falls, NED frames
-correct), 16-env runner (finite obs/reward, hover beats random), and the PD hover
-(`held=True, tracked=True`, ~0.045 m steady height overshoot, blue IDR-style scene).
+correct), 16-env runner (finite obs/reward, hover beats random), the PD hover
+(`held=True, tracked=True`, ~0.045 m steady height overshoot, blue IDR-style scene),
+**PPO hover CONVERGES** (4096-env × 200-iter, shaped reward: `play` → `held=True`,
+mean_dist 0.335 m / z_err 0.162 m incl. the spawn transient), and **PPO racing TRAINS**
+(`task=race`, 4096 × 150: reward +23, episode length pinned at the cap, `play` →
+`peak_gates=3/4`, `mean_gates=1.68` — see next-steps #1 for the IDR-matching fixes).
+
+**The hover reward bug (resolved — the key finding).** The first `-dist - 0.1*spin` reward
+never converged: being all-negative, plus crash-termination that doesn't bootstrap
+(`is_finite_horizon=False`), made *dying optimal* — PPO learned to crash on spawn (mean
+episode length **collapsed 227 → 52 steps**, "reward" rose only by ending sooner; `play`'s
+0.57 m was the respawn distribution, not a hover). This is why racing (positive progress
+reward) trains and naive hover doesn't — sign of survival, not task difficulty. Fix =
+standard Isaac Lab quadcopter recipe in `HoverTask.reward`: positive proximity bonus
+(`alive + 2·(1-tanh(dist/0.8)) - 0.1·|v| - 0.05·|ω|`) + gamma 0.999. Episode length then
+pinned at the 800 cap and reward went strongly positive (+1175 at it 199).
 
 ## What was built this session
 
@@ -64,9 +82,77 @@ correct), 16-env runner (finite obs/reward, hover beats random), and the PD hove
 
 ## Next steps (roughly prioritized)
 
-1. **Wire real RL training** — `rsl_rl` / `skrl` over `LabVectorizedEnv` (the pieces exist;
-   IDR's `isaacracelab/train.py` is the template). Train the `HoverTask`, then rebase IDR's
-   racing course as the first real `Task`.
+1. **`RaceTask` — gate-frame obs + rich spawn DR DONE; RETRAIN to confirm.** The racer
+   capped at `mean_gates=1.68` with WORLD-frame obs — the policy had to relearn the gate
+   approach per gate orientation. Now ported from IDR's `course_torch` (kept ENU-native):
+   - **Gate-frame obs** (`RaceTask.observation`, `OBS_DIM` 18→16): position + velocity
+     rotated into the target-gate frame, roll/pitch + gate-relative yaw, body rates, and
+     the next gate in this gate's frame. Unit-verified GATE-INVARIANT (same relative pose →
+     identical obs across gate orientations); 40 tests pass. This is the `1.7→full-laps`
+     lever (replaces the raw world-quaternion + world `gate-pos` obs).
+   - **Rich spawn DR** (`RaceTask.initial_state`): IDR's `sample_spawn` — full ±π yaw plus
+     velocity / tilt / rate DR (bounds from `RandomSpawnConfig`: 0.5 m/s, π/9, 0.1 rad/s),
+     not the old identity-attitude/at-rest spawn. SYNERGISTIC with the obs: a heading-
+     invariant approach can only be learned from varied-heading starts.
+   - **✅ RETRAINED + VALIDATED (4096×300, run_name=race_gf).** The lever works, with
+     nuance. Training reward +23 → ~110-118 (~5x); `play` on model_250 (peak) →
+     peak_gates=6 (1.5 laps of the 4-gate diamond, up from 3-4), mean_gates 1.68 → 2.25;
+     model_299 → peak 5 / mean 2.06. Caveats, in priority order:
+     (a) **Eval spawn is now HARDER** (the new ±π-yaw / velocity DR) than the baseline's
+         at-rest spawn, so mean_gates UNDER-states the obs gain (each episode opens with a
+         recovery). A fair A/B needs an easy-spawn eval -- wire the spawn bounds through
+         play's RunCfg.
+     (b) **collide_crash=True A/B → WIN (confirmed the progress-exploit).** With walls
+         (run_name=race_wall, same 4096×300; both eval'd no-wall, model_250): mean_gates
+         2.25 → **2.80** (+24%), peak 6. And training STABILIZED -- reward held ~155 at the
+         800 cap vs the no-wall 117→55 late dip. So the no-wall progress reward WAS a
+         loiter exploit that also destabilized PPO; walls remove it and score higher.
+         **Default `race` to collide_crash=True** (now CLI-wired: `env.collide_crash=true`).
+     (c) **ACTUATION was the next binding limit -- FIXED + validated.** The old runner
+         `_action_to_thrust` capped TWR at 2:1. Replaced by a `Quadrotor` airframe
+         (geometry + a real thrust curve, `max_thrust` -> TWR; mass stays the
+         Articulation's). At TWR 4:1 (`sourceone_racer(max_thrust=4.6)`), `collide_crash=
+         True`, model_250 no-wall eval: **mean_gates 2.80 → 3.98 (+42%), peak 6 → 9 (2.25
+         laps), reward 155 → 208**. The full validated chain: 1.68 → 3.98 mean, 3-4 → 9
+         peak, +23 → 208 reward (gate-frame obs · walls · thrust authority -- each lever
+         real, all compound). Remaining gap to IDR's ~18: higher TWR (4→6-8:1), the real
+         figure8 track (vs the 4-gate toy), the harder eval spawn, more iters.
+     (d) **IDR→IF sim2sim transfer -- ACHIEVED (partial), path (b).** `IDRRaceTask`
+         (examples/_idr_task.py) reuses IDR's `RaceCourseTorch.build_obs` inside IF's runner
+         (`task=idr`) to emit the byte-exact 20-d NED obs (IF's ENU State -> NED-16 via the
+         State accessors; motor_w ~ the last command). IDR's `race_classical/model_199`
+         (rsl_rl [128,128], obs 20 -- arch matches IF) LOADS and FLIES on IF's *simpler*
+         dynamics: `play task=idr play.checkpoint=.../model_199.pt` -> peak_gates 5/8
+         (figure8), mean_gates 0.76, finite. So transfer holds (well above chance) but
+         DEGRADES (0.76 vs IDR's native ~18) -- the falsifiable evidence that the DYNAMICS
+         gap matters. Next (path a): an `EffectivenessQuadrotor` (Quadrotor plug-in
+         reproducing IDR's OQCRL motor lag + curve + drag + yaw, stateful motor_w) to close
+         it -- the Quadrotor abstraction is the slot it plugs into. Run: see CLAUDE.md.
+     (e) **Path (a) DONE -- faithful transfer in IDR's native ballpark.** Mirrored IDR's
+         classical plant as `EffectivenessQuadrotor` (examples/_effectiveness.py): the OQCRL
+         model (motor lag -> thrust + drag + yaw, `body_force_torque_accel`) -> a body-FLU
+         wrench, byte-faithful to `racer_env._apply_action`. Plugs in via a new direct
+         `Actuation.wrench` path + `env.effectiveness=true`; the REAL lagged `motor_w` feeds
+         the obs (`set_motor_state`). Full-throttle TWR 9.1:1 (real 5" racer). IF's sim is
+         `decimation=1, dt=0.01` == OQCRL 100 Hz, USD mass/inertia + done-semantics
+         (out_of_bounds|collided) identical to IDR. Result (`play task=idr
+         env.effectiveness=true env.episode_length_s=12 play.steps=1200`): **mean_gates 5.27,
+         peak 12** -- vs native `race_classical` ~10.4 mean / 95% survival over ~1150 steps.
+         The crude path (b) gave 0.76; faithful (a) at native episode length gives 5.27 (peak
+         12 EXCEEDS native mean -> dynamics faithful). KEY CORRECTION: the ceiling is ~10.4
+         (race_classical = the 200-it "survive-and-creep" survivor), NOT the ~18 NumPy/
+         kinematic figure; and a creeper needs the full 1200-step episode (400 was too short
+         -> 1.57). Residual ~2x on the mean = survival/eval-protocol (64 vs 256 spawns, the
+         IF-vs-IDR PhysX wrapper), not a gross bug. To close it: native-protocol eval (256
+         envs) + a wrench parity unit test.
+   THEN, for consistent full laps:
+   - **`collide_crash=True`** for IDR parity (gates become walls) — defer until the above
+     trains, else it just adds crashes.
+   - **Real track**: port `RaceTrackConfig`/figure8 over the placeholder diamond (wire gate
+     geometry through `RunCfg`/`_builders`); more iterations than 150.
+   - **Visual gates**: a `_setup_scene` gate-spawn hook for a windowed demo (rewards use
+     virtual gate planes, no meshes).
+   - Hover polish (optional): tighten `pos_scale`, add an action-rate penalty.
 2. **Migrate off the deprecated API** — Isaac Lab warns `set_external_force_and_torque` →
    `permanent_wrench_composer.set_forces_and_torques`; update `ArticulationVehicle`.
 3. **The SITL half** — make `LockstepRunner` concrete (PX4/ArduPilot over MAVLink, the

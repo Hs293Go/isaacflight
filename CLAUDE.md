@@ -54,12 +54,16 @@ story + open work is in `docs/HANDOFF.md`.
     (no `isaaclab` at module load; Isaac types only under `TYPE_CHECKING`). Enforced by
     `tests/test_kernel.py::test_kernel_imports_without_isaac`. Contracts: `State` (+ frames),
     `Vehicle`/`Sensor`/`Backend`/`Task`/`Runner` (ABCs), `Actuation`, `QuadrotorPlant`,
-    `PDController`, `HoverTask`, and the math libs `conversions` + `so3`.
+    `PDController`, `HoverTask`, `RaceTask`, and the math libs `conversions` + `so3`.
+    `Task` has `pre_step`/`post_step` lifecycle hooks (latch pre-physics state / cache the
+    post-physics transition) so stateful tasks stay order-independent of the env callbacks.
   - **lab** (`isaacflight/lab/`): the concrete isaaclab impls — `ArticulationVehicle`
     (Vehicle over an Articulation tensor view) and `LabVectorizedEnv` (the kernel composed
     into a `DirectRLEnv`). These import isaaclab → need a booted app first.
   - **examples** (`isaacflight/examples/`): runnable demos (`pd_hover`, `smoke`,
-    `smoke_runner`) + `_scene.py` (IDR-style lighting/ground). Not imported by the kernel.
+    `smoke_runner`, `train`/`play` — rsl_rl PPO over `LabVectorizedEnv`, configured by
+    `_config.py` (OmegaConf `RunCfg`) + `_builders.py`) + `_scene.py` (IDR-style
+    lighting/ground). Not imported by the kernel.
 - **Batch-native everywhere** (leading `num_envs` dim) from line one.
 - **Quaternions are `(x, y, z, w)`** (scipy / Isaac-after-conversion). Isaac articulation
   quats are `(w, x, y, z)` — convert at the boundary.

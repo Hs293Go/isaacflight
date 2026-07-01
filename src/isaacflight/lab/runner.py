@@ -29,16 +29,15 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 import torch
 
-from isaacflight import Actuation, QuadrotorPlant
+from isaacflight import Actuation, Quadrotor
 from isaacflight.lab.vehicle import ArticulationVehicle
-from isaacflight.tasks import HoverTask
+from isaacflight.tasks import HoverTask, RaceTask
 
 # Borrowed free-flyer asset (see examples/smoke.py); vendor our own later.
 _RACER_USD = str(
     Path(__file__).resolve().parents[4]
     / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
 )
-_G = 9.81
 
 
 @configclass
@@ -65,8 +64,11 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     )
 
     # custom (not part of DirectRLEnvCfg)
-    target: tuple[float, float, float] = (0.0, 0.0, 1.5)
+    task: str = "hover"  # which kernel Task to host: "hover" | "race"
+    target: tuple[float, float, float] = (0.0, 0.0, 1.5)  # hover setpoint
     spawn_noise: float = 0.3  # uniform +/- box around the init pose [m]
+    collide_crash: bool = False  # race: off-window gate-plane crossing is fatal (IDR)
+    effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim, path a)
 
 
 class LabVectorizedEnv(DirectRLEnv):
@@ -78,19 +80,36 @@ class LabVectorizedEnv(DirectRLEnv):
         """Build the env, then wire the kernel Vehicle / plant / Task over it."""
         super().__init__(cfg, render_mode, **kw)
         dev = self.device
+        # The airframe: rotor geometry + a real thrust curve (deletes the old 2:1 cap).
+        self._quad = Quadrotor.sourceone_racer().to(dev)
         self._vehicle = ArticulationVehicle(
             self._robot,
             env_origins=self.scene.env_origins,
             dt=self.cfg.sim.dt,
             body_name="body",
-            plant=QuadrotorPlant.sourceone_racer().to(dev),
+            plant=self._quad,
         )
-        self._task = HoverTask(self.num_envs, dev, target=cfg.target)
+        # Pluggable Task over the same env/loop (the runner docstring's promise): swap
+        # the racing course / manipulation reach without touching the step pipeline.
+        if cfg.task == "idr":  # sim2sim: host IDR's RaceCourseTorch (20-d build_obs)
+            from isaacflight.examples._idr_task import IDRRaceTask
+
+            self._task = IDRRaceTask(self.num_envs, dev)
+        elif cfg.task == "race":
+            self._task = RaceTask(self.num_envs, dev, collide_crash=cfg.collide_crash)
+        else:
+            self._task = HoverTask(self.num_envs, dev, target=cfg.target)
         self._actions = torch.zeros((self.num_envs, 4), device=dev)
-        # Reference command -> thrust motor model (the pluggable bit the plant omits):
-        # action 0 -> hover, +1 -> 2x hover, -1 -> 0. Hover/rotor = m*g/4.
-        mass = self._robot.root_physx_view.get_masses().sum(dim=-1).to(dev)  # (n,)
-        self._hover = (mass * _G / 4.0)[..., None]  # (n, 1)
+        # Optional faithful IDR classical plant (path a): action + velocity -> a body
+        # wrench + the REAL lagged motor_w for the obs (not the simple thrust curve).
+        self._eff = None
+        if cfg.effectiveness:
+            from isaacflight.examples._effectiveness import EffectivenessQuadrotor
+
+            mass = self._robot.root_physx_view.get_masses().sum(dim=-1).to(dev)
+            self._eff = EffectivenessQuadrotor(
+                self.num_envs, dev, mass, dt_s=self.cfg.sim.dt
+            )
 
     def _setup_scene(self):
         self._robot = Articulation(self.cfg.robot)
@@ -102,18 +121,23 @@ class LabVectorizedEnv(DirectRLEnv):
             "/World/Light", sim_utils.DomeLightCfg(intensity=1500.0)
         )
 
-    def _action_to_thrust(self, actions: torch.Tensor) -> torch.Tensor:
-        """Reference motor model: normalized command [-1, 1] -> per-rotor thrust [N]."""
-        return (self._hover * (1.0 + actions)).clamp(min=0.0)
-
     # ------------------------------------------------------------- step pipeline
     def _pre_physics_step(self, actions: torch.Tensor):
         self._actions = actions.clamp(-1.0, 1.0)
+        if hasattr(self._task, "set_command"):  # IDR obs needs motor_w (~ the command)
+            self._task.set_command(self._actions)
         self._task.pre_step(self._vehicle.read_state())
         self._vehicle.commit_step()  # latch v_before for the accel finite-diff
 
     def _apply_action(self):
-        thrust = self._action_to_thrust(self._actions)
+        if self._eff is not None:  # faithful IDR classical plant (effectiveness model)
+            vb = self._robot.data.root_lin_vel_b
+            force, torque = self._eff.wrench(self._actions, vb)
+            self._vehicle.apply_actuation(Actuation(wrench=(force, torque)))
+            if hasattr(self._task, "set_motor_state"):  # the REAL motor_w for the obs
+                self._task.set_motor_state(self._eff.motor_state)
+            return
+        thrust = self._quad.action_to_thrust(self._actions)
         self._vehicle.apply_actuation(Actuation(rotor=thrust))
 
     def _get_observations(self) -> dict:
@@ -123,7 +147,10 @@ class LabVectorizedEnv(DirectRLEnv):
         return self._task.reward(self._vehicle.read_state())
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
-        died = self._task.done(self._vehicle.read_state())
+        state = self._vehicle.read_state()
+        self._task.post_step(state)  # first post-physics callback: latch the transition
+        self.extras.update(self._task.metrics())  # e.g. race gates_passed -> play/logs
+        died = self._task.done(state)
         truncated = self.episode_length_buf >= self.max_episode_length - 1
         return died, truncated
 
@@ -131,8 +158,23 @@ class LabVectorizedEnv(DirectRLEnv):
         super()._reset_idx(env_ids)
         self._task.reset(env_ids)
         self._vehicle.reset(env_ids)
-        root = self._robot.data.default_root_state[env_ids].clone()
-        noise = self.cfg.spawn_noise * (2.0 * torch.rand_like(root[:, :3]) - 1.0)
-        root[:, :3] += self.scene.env_origins[env_ids] + noise
-        self._robot.write_root_pose_to_sim(root[:, :7], env_ids)
-        self._robot.write_root_velocity_to_sim(root[:, 7:], env_ids)
+        if self._eff is not None:
+            self._eff.reset(env_ids)
+        spawn = self._task.initial_state(env_ids)
+        if spawn is not None:
+            # Task owns the spawn (racing: behind a random gate). ENU-FLU -> Isaac: add
+            # env origins, convert the quat xyzw -> wxyz at the boundary.
+            pos = spawn["position"] + self.scene.env_origins[env_ids]
+            quat_wxyz = spawn["attitude"][:, [3, 0, 1, 2]]
+            pose = torch.cat([pos, quat_wxyz], dim=-1)
+            self._robot.write_root_pose_to_sim(pose, env_ids)
+            vel = torch.cat(
+                [spawn["linear_velocity"], spawn["angular_velocity"]], dim=-1
+            )
+            self._robot.write_root_velocity_to_sim(vel, env_ids)
+        else:
+            root = self._robot.data.default_root_state[env_ids].clone()
+            noise = self.cfg.spawn_noise * (2.0 * torch.rand_like(root[:, :3]) - 1.0)
+            root[:, :3] += self.scene.env_origins[env_ids] + noise
+            self._robot.write_root_pose_to_sim(root[:, :7], env_ids)
+            self._robot.write_root_velocity_to_sim(root[:, 7:], env_ids)

@@ -1,0 +1,85 @@
+"""Post-boot builders: structured `RunCfg` -> Isaac Lab env cfg + rsl_rl agent cfg.
+
+Imports `isaaclab` / `isaaclab_rl`, so import only AFTER the AppLauncher boot (with the
+rest of the example heavy imports). Shared by `train.py` and `play.py` so the
+RunCfg -> concrete-cfg mapping lives in ONE place and the policy can't drift
+between training and rollout.
+
+The PPO hyperparameters track the installed rsl_rl 3.0 cfg surface, which moved on from
+IDR's 2.3 template: `obs_groups` is required on the runner cfg, and the policy carries
+`actor_obs_normalization` / `critic_obs_normalization` replace the deprecated
+`empirical_normalization`. Values otherwise mirror IDR's racer (lr 3e-4, gae 0.95,
+clip 0.2); gamma defaults to 0.999 -- a regulation task must value the full episode.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from isaaclab_rl.rsl_rl import (
+    RslRlOnPolicyRunnerCfg,
+    RslRlPpoActorCriticCfg,
+    RslRlPpoAlgorithmCfg,
+)
+
+from isaacflight.lab.runner import LabVectorizedEnvCfg
+from isaacflight.tasks import HoverTask, RaceTask
+
+if TYPE_CHECKING:
+    from omegaconf import DictConfig
+
+_TASK_OBS_DIM = {"hover": HoverTask.OBS_DIM, "race": RaceTask.OBS_DIM, "idr": 20}
+
+
+def make_env_cfg(
+    cfg: DictConfig, *, num_envs: int, seed: int, device: str
+) -> LabVectorizedEnvCfg:
+    """Build the env cfg from the run config (num_envs/seed vary by script)."""
+    env_cfg = LabVectorizedEnvCfg()
+    env_cfg.scene.num_envs = num_envs
+    env_cfg.sim.device = device
+    env_cfg.seed = seed
+    env_cfg.episode_length_s = cfg.env.episode_length_s
+    env_cfg.task = cfg.task  # "hover" | "race" -> which kernel Task the env hosts
+    env_cfg.observation_space = _TASK_OBS_DIM[cfg.task]  # must match the chosen task
+    env_cfg.collide_crash = cfg.env.collide_crash
+    env_cfg.effectiveness = cfg.env.effectiveness
+    return env_cfg
+
+
+def make_agent_cfg(cfg: DictConfig, *, device: str) -> RslRlOnPolicyRunnerCfg:
+    """Build the PPO runner cfg from the run config (fields track rsl_rl 3.0)."""
+    a = cfg.agent
+    return RslRlOnPolicyRunnerCfg(
+        seed=a.seed,
+        device=device,
+        num_steps_per_env=a.num_steps_per_env,
+        max_iterations=a.max_iterations,
+        save_interval=a.save_interval,
+        experiment_name=cfg.run_name,
+        # HoverTask emits a single "policy" obs group; the critic shares it (no
+        # privileged obs yet -- a manipulation task would add a "critic" group here).
+        obs_groups={"policy": ["policy"], "critic": ["policy"]},
+        policy=RslRlPpoActorCriticCfg(
+            init_noise_std=1.0,
+            actor_obs_normalization=False,
+            critic_obs_normalization=False,
+            actor_hidden_dims=[128, 128],
+            critic_hidden_dims=[128, 128],
+            activation="elu",
+        ),
+        algorithm=RslRlPpoAlgorithmCfg(
+            value_loss_coef=1.0,
+            use_clipped_value_loss=True,
+            clip_param=0.2,
+            entropy_coef=0.0,
+            num_learning_epochs=5,
+            num_mini_batches=4,
+            learning_rate=a.learning_rate,
+            schedule="adaptive",
+            gamma=a.gamma,
+            lam=0.95,
+            desired_kl=0.01,
+            max_grad_norm=1.0,
+        ),
+    )

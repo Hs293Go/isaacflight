@@ -1,0 +1,94 @@
+"""Structured run config for the train/play examples (OmegaConf).
+
+ONE place for the run defaults, overridable on the CLI with dotted `key=value` pairs
+(OmegaConf style) instead of a per-script argparse pile. Launcher flags (`--headless`,
+`--device`, ...) stay as argparse for AppLauncher; everything else is a dotted override
+merged over these defaults:
+
+    python -m isaacflight.examples.train env.num_envs=8192 agent.max_iterations=400
+    python -m isaacflight.examples.play  run_name=hover_shaped play.steps=600
+
+The schema is in struct mode, so a typo'd key (`agent.max_iters=...`) RAISES rather than
+silently doing nothing. torch-free and isaaclab-free: safe to import any time (and to
+unit-test without a sim boot).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+from omegaconf import OmegaConf
+
+if TYPE_CHECKING:
+    from omegaconf import DictConfig
+
+
+@dataclass
+class EnvCfg:
+    """Env knobs (the rest stay at `LabVectorizedEnvCfg` defaults)."""
+
+    num_envs: int = 4096
+    episode_length_s: float = 8.0
+    collide_crash: bool = False  # race: gates are kill-planes (IDR parity)
+    effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim)
+
+
+@dataclass
+class AgentCfg:
+    """PPO knobs commonly swept; deep architecture stays in `make_agent_cfg`."""
+
+    seed: int = 42
+    num_steps_per_env: int = 24
+    max_iterations: int = 200
+    save_interval: int = 50
+    learning_rate: float = 3.0e-4
+    gamma: float = 0.999
+
+
+@dataclass
+class PlayCfg:
+    """Rollout/eval knobs for `play.py`."""
+
+    num_envs: int = 64
+    steps: int = 400
+    seed: int = 7
+    checkpoint: str | None = None  # explicit .pt; None -> latest in the run's log dir
+    held_tol: float = 0.5  # held verdict: mean distance below this [m]
+
+
+@dataclass
+class RunCfg:
+    """Top-level run config: shared identity + the env/agent/play groups."""
+
+    task: str = "hover"  # kernel Task to host: "hover" | "race"
+    run_name: str = "hover"
+    log_root: str | None = None  # None -> <repo>/train_out
+    env: EnvCfg = field(default_factory=EnvCfg)
+    agent: AgentCfg = field(default_factory=AgentCfg)
+    play: PlayCfg = field(default_factory=PlayCfg)
+
+
+def load_run_cfg(overrides: list[str]) -> DictConfig:
+    """Merge dotted `key=value` CLI overrides over the structured `RunCfg` defaults.
+
+    Args:
+        overrides: leftover CLI tokens after argparse (e.g. ``["env.num_envs=8192"]``).
+
+    Returns:
+        A struct-mode `DictConfig` with the `RunCfg` schema (unknown keys raise).
+    """
+    base = OmegaConf.structured(RunCfg)
+    merged = OmegaConf.merge(base, OmegaConf.from_dotlist(list(overrides)))
+    return cast("DictConfig", merged)
+
+
+def log_dir_for(cfg: DictConfig) -> Path:
+    """Run log/checkpoint dir: cfg.log_root (or <repo>/train_out) / run_name."""
+    root = (
+        Path(cfg.log_root)
+        if cfg.log_root
+        else Path(__file__).resolve().parents[3] / "train_out"
+    )
+    return root / cfg.run_name

@@ -28,6 +28,37 @@ class Task(ABC):
         """
         _ = state
 
+    def post_step(self, state: State) -> None:
+        """Advance per-step task state ONCE post-physics, before obs/reward/done.
+
+        Default no-op. A stateful task (racing gate progress, manipulation phase)
+        computes its transition here -- gate passed, target advanced, crashed -- and
+        caches it, so the env's `done`/`reward`/`observation` calls are pure reads (the
+        env calls `done` before `reward`, so neither may compute the shared transition).
+        """
+        _ = state
+
+    def metrics(self) -> dict[str, torch.Tensor]:
+        """Per-env scalar diagnostics to surface in the env `extras` (default none).
+
+        Default empty. A task returns batched (num_envs,) tensors here (e.g. racing's
+        `gates_passed`) so the runner can log them and `play` can report them, without
+        the env knowing the task's internals.
+        """
+        return {}
+
+    def initial_state(self, env_ids: Any) -> dict[str, torch.Tensor] | None:
+        """Task-defined spawn distribution for the resetting envs (default None).
+
+        Default None -> the env uses its own spawn (e.g. hover's init-pose + noise box).
+        A task that owns where the episode starts (racing: behind a random gate) returns
+        a dict of env-local ENU-FLU tensors for `env_ids`: `position` (n, 3),
+        `attitude` (n, 4) xyzw, `linear_velocity` (n, 3), `angular_velocity` (n, 3). The
+        env adds its origins and converts the quat to Isaac wxyz at the boundary.
+        """
+        _ = env_ids
+        return None
+
     @abstractmethod
     def observation(self, state: State) -> torch.Tensor:
         """Batched policy observation from the `State` (+ task internals)."""

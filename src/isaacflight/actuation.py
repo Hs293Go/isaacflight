@@ -21,6 +21,9 @@ class Actuation:
         rotor: (..., n_rotors) per-rotor command (normalized motor / thrust); the plant
           maps it to a body wrench (``set_external_force_and_torque``). None for
           joint-only vehicles.
+        wrench: optional ``(force, torque)`` body-FLU wrench applied DIRECTLY (each
+          (..., 3)), bypassing the rotor->plant map -- for a controller / effectiveness
+          model that already produces a body wrench. Mutually exclusive with ``rotor``.
         joint_effort: (..., n_joints) joint torque/effort targets for the arm; None for
           free-flyers.
         joint_position: (..., n_joints) optional joint position targets
@@ -29,5 +32,6 @@ class Actuation:
     """
 
     rotor: torch.Tensor | None = None
+    wrench: tuple[torch.Tensor, torch.Tensor] | None = None
     joint_effort: torch.Tensor | None = None
     joint_position: torch.Tensor | None = None

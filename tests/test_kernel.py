@@ -10,9 +10,9 @@ import sys
 import torch
 
 import isaacflight
-from isaacflight import QuadrotorPlant, conversions
+from isaacflight import Quadrotor, QuadrotorPlant, conversions, so3
 from isaacflight.state import State
-from isaacflight.tasks import HoverTask
+from isaacflight.tasks import HoverTask, RaceTask
 
 
 def test_kernel_imports_without_isaac():
@@ -96,16 +96,93 @@ def _state_at(pos):
 
 
 def test_hover_task_obs_reward_done():
-    """Obs is 13-d; reward ~ -distance; done fires below floor and outside the box."""
+    """Obs is 13-d; reward is positive-dominant (alive + proximity); done fires."""
     task = HoverTask(num_envs=3, device="cpu", target=(0.0, 0.0, 1.5))
     pos = torch.tensor([[0.0, 0.0, 1.5], [0.0, 0.0, 0.05], [20.0, 0.0, 1.5]])
     state = _state_at(pos)
     obs = task.observation(state)
     assert obs.shape == (3, HoverTask.OBS_DIM)
     rew = task.reward(state)
-    assert torch.isclose(rew[0], torch.tensor(0.0), atol=1e-6)  # at target
-    assert rew[2] < rew[0]  # far is worse
+    # at rest at the target: alive + pos_weight * proximity(=1), no velocity penalties
+    at_target = task._alive + task._pos_weight
+    assert torch.isclose(rew[0], torch.tensor(at_target), atol=1e-6)
+    assert rew[2] < rew[0]  # far is worse (proximity -> 0)
+    assert rew[2] > 0.0  # ...but still positive: alive bonus removes the suicide route
     done = task.done(state)
     assert not bool(done[0])  # holding
     assert bool(done[1])  # below floor
     assert bool(done[2])  # out of the box
+
+
+def test_race_task_progress_pass_and_crash():
+    """RaceTask: closing progress + gate pass advance the target; a crash ends it."""
+    task = RaceTask(num_envs=2, device="cpu")  # default track: gate 0 at (2, 0, 1.5)
+    task.pre_step(_state_at(torch.tensor([[1.0, 0.0, 1.5], [1.0, 0.0, 1.5]])))
+    # env0: crosses gate 0's plane inside the window; env1: dives below the floor (z<0)
+    new = _state_at(torch.tensor([[2.1, 0.0, 1.5], [1.0, 0.0, -0.5]]))
+    task.post_step(new)
+
+    assert task.observation(new).shape == (2, RaceTask.OBS_DIM)
+    assert bool(task._passed[0]) and not bool(task._crashed[0])
+    assert int(task._target_gate[0]) == 1 and int(task._gates_passed[0]) == 1
+    assert task._progress[0] > 0  # moved closer to the gate
+
+    rew, done = task.reward(new), task.done(new)
+    assert rew[0] > task._gate_bonus  # progress + the gate bonus
+    assert not bool(done[0])
+    # env1 crashed: target stays, reward is the crash penalty, episode ends
+    assert bool(task._crashed[1]) and int(task._target_gate[1]) == 0
+    assert torch.isclose(rew[1], torch.tensor(RaceTask.CRASH_REWARD))
+    assert bool(done[1])
+
+    task.reset(torch.tensor([1]))  # the crashed env resets its race state
+    assert int(task._target_gate[1]) == 0 and not bool(task._crashed[1])
+
+
+def test_race_task_off_window_crossing_not_fatal_by_default():
+    """Off-window gate-plane crossing is a no-op by default, fatal only if opted in."""
+    # gate 0 at (2,0,1.5), normal (+x); cross the x=2 plane far off-window (y=5)
+    old = _state_at(torch.tensor([[1.0, 5.0, 1.5]]))
+    new = _state_at(torch.tensor([[3.0, 5.0, 1.5]]))
+
+    task = RaceTask(num_envs=1, device="cpu")  # collide_crash=False (scaffold default)
+    task.pre_step(old)
+    task.post_step(new)
+    assert not bool(task._passed[0]) and not bool(task._crashed[0])  # plain no-op
+
+    strict = RaceTask(num_envs=1, device="cpu", collide_crash=True)  # IDR semantics
+    strict.pre_step(old)
+    strict.post_step(new)
+    assert bool(strict._crashed[0])  # off-window crossing is a fatal collision
+
+
+def test_race_task_spawn_behind_random_gate():
+    """initial_state spawns behind a random gate with bounded-DR attitude/velocity."""
+    task = RaceTask(num_envs=8, device="cpu")
+    spawn = task.initial_state(torch.arange(8))
+    assert spawn["position"].shape == (8, 3)
+    # attitude is a (randomized) unit quaternion; roll/pitch stay within tilt_bound
+    assert torch.allclose(spawn["attitude"].norm(dim=-1), torch.ones(8), atol=1e-6)
+    roll_pitch = so3.quat_to_euler(spawn["attitude"])[:, :2].abs()
+    assert (roll_pitch <= task._tilt_bound + 1e-5).all()
+    assert (spawn["linear_velocity"].abs() <= task._vel_bound).all()
+    g = task._target_gate  # initial_state sets the target to the spawn-behind gate
+    assert (g >= 0).all() and (g < task._num_gates).all()
+    expected = task._gate_pos[g] - task._dist_back * task._gate_normal[g]
+    assert torch.allclose(spawn["position"], expected)
+
+
+def test_quadrotor_thrust_curve_and_twr():
+    """Quadrotor: action->thrust on a real curve (no 2:1 cap); a drop-in plant."""
+    quad = Quadrotor.sourceone_racer(max_thrust=4.6)
+    a = torch.tensor([[-1.0, -1, -1, -1], [1.0, 1, 1, 1], [0.0, 0, 0, 0]])
+    th = quad.action_to_thrust(a)
+    assert torch.allclose(th[0], torch.zeros(4), atol=1e-6)  # -1 -> 0
+    assert torch.allclose(th[1], torch.full((4,), 4.6), atol=1e-6)  # +1 -> max
+    assert torch.allclose(th[2], torch.full((4,), 2.3), atol=1e-6)  # 0 -> half
+    # ~4:1 TWR at the 0.472 kg racer (vs the old 2:1), and configurable via max_thrust
+    assert 3.5 < quad.thrust_to_weight(0.4724) < 4.5
+    # drop-in airframe: inherits the allocation (equal thrust -> pure +z, zero torque)
+    force, torque = quad(torch.ones(2, 4) * 1.157)
+    assert torch.allclose(torque, torch.zeros(2, 3), atol=1e-6)
+    assert torch.allclose(force[:, 2], torch.full((2,), 4.628), atol=1e-3)
