@@ -1,9 +1,10 @@
 """Train a PPO policy to hover on `LabVectorizedEnv` via rsl_rl (Isaac Lab's runner).
 
-The RL counterpart to `examples/pd_hover.py`: instead of a hand-tuned PD backend, a PPO
-policy learns the per-rotor commands that hold the `HoverTask` target over thousands of
-GPU-parallel envs. This realizes the kernel's `VectorizedRunner` role end to end --
-`LabVectorizedEnv` (a `DirectRLEnv`) wrapped for rsl_rl, trained by `OnPolicyRunner`.
+The RL counterpart to `examples/classical_nav.py`: instead of a hand-tuned PD
+backend, a PPO policy learns the per-rotor commands that hold the `HoverTask`
+target over thousands of GPU-parallel envs. This realizes the kernel's
+`VectorizedRunner` role end to end -- `LabVectorizedEnv` (a `DirectRLEnv`) wrapped
+for rsl_rl, trained by `OnPolicyRunner`.
 
 Config: launcher flags (`--headless`, `--device`) are argparse; everything else is a
 dotted `key=value` override over `_config.RunCfg` (see that module). Checkpoints land in

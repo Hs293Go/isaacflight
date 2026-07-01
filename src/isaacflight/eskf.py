@@ -8,7 +8,7 @@ a nominal `(p, q, v, accel_bias, gyro_bias, gravity)`. `predict` propagates from
 `so3` (xyzw quaternions, active body->world), matching the kernel convention; the
 baseline's hand-rolled quat helpers are NOT duplicated.
 
-The single-vehicle / SITL shape (what `pd_hover` flies on): the autopilot estimates
+The single-vehicle / SITL shape (what `classical_nav` flies on): the autopilot estimates
 `State` from noisy sensors instead of reading ground truth. With IMU + position only,
 yaw is unobservable (no heading reference) -- fine for hover, which never commands yaw.
 A batched filter for the vectorized runner is future work; the baseline is single-env.
@@ -43,8 +43,8 @@ class EskfConfig:
     gyro_bias_random_walk: float = 0.0001
     position_meas_std: float = 0.1  # R inflated ~5x over injected GPS -> smooth vel
     mag_meas_std: float = 0.05  # compass heading meas std [rad] -- the yaw reference
-    # SMALL init covariance: pd_hover inits from the (known) spawn pose at rest, so be
-    # confident. A large init-P + R-inflation makes the first corrections big and
+    # SMALL init covariance: classical_nav inits from the (known) spawn pose at rest,
+    # so be confident. A large init-P + R-inflation makes the first corrections big and
     # poorly-constrained -> a spurious velocity is injected before P settles, and the
     # controller chases it into a boot-shoot. (The autopilot uses P0=Identity because
     # its R=0.5 keeps the gain tiny.)

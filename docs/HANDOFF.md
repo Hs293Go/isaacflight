@@ -14,7 +14,7 @@ A torch-native, Isaac-Lab-first framework kernel that **boots and flies**:
   (gate-progress, ported from IDR), and the math libs `conversions` + `so3`.
 - **Lab** (isaaclab impls): `ArticulationVehicle`, `LabVectorizedEnv` (kernel composed into
   a `DirectRLEnv`; task-pluggable via `cfg.task` = "hover" | "race", same loop).
-- **Examples**: `pd_hover` (PD geometric controller flying one racer — **verified live**:
+- **Examples**: `classical_nav` (PD geometric controller flying one racer — **verified live**:
   climbs to hover, holds, tracks a lateral setpoint step), `smoke` (vehicle bridge),
   `smoke_runner` (the RL env construct+step on `cuda:0`), and `train`/`play` — **real RL
   training**: rsl_rl PPO over `LabVectorizedEnv`, configured via OmegaConf (`_config.py`

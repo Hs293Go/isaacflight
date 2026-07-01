@@ -11,7 +11,7 @@ around each waypoint and HOLD it for a dwell time before advancing (a missed way
 times out). Per-waypoint progress (reached time / timeout) -> the console + a JSON file.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -m isaacflight.examples.pd_hover --headless
+        python -m isaacflight.examples.classical_nav --headless
 """
 
 import argparse
@@ -43,7 +43,7 @@ parser.add_argument("--usd", default=_RACER_USD, help="free-flyer USD")
 parser.add_argument(
     "--max_steps", type=int, default=_MAX_STEPS, help="max steps per waypoint (timeout)"
 )
-parser.add_argument("--out", default="/tmp/isaacflight_pd_hover.txt")  # noqa: S108
+parser.add_argument("--out", default="/tmp/isaacflight_classical_nav.txt")  # noqa: S108
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 
@@ -232,7 +232,7 @@ try:
             else f"TIMEOUT (best held {m['held_s']}s)"
         )
         lines.append(f"wp{i} {m['wp']} -> {status}  pos={m['final_pos']}")
-        print(f"[pd_hover] {lines[-1]}", flush=True)
+        print(f"[classical_nav] {lines[-1]}", flush=True)
 
     reached = sum(1 for m in legs if m["reached_s"] is not None)
     tag = "OK" if reached == len(legs) else "PARTIAL"

@@ -4,7 +4,7 @@ The verification counterpart to `examples/train.py`: loads the latest rsl_rl che
 runs the deterministic inference policy on a fresh batch of envs, and reports the mean
 distance / z-error to the target over the rollout. Mean over ALL envs and ALL steps
 (incl. the spawn transient) -- not a cherry-picked best rollout. Pairs with
-`pd_hover.py`'s held verdict, but for the learned policy instead of the PD backend.
+`classical_nav.py`'s held verdict, but for the learned policy instead of the PD backend.
 
 Config matches `train.py`: launcher flags are argparse, everything else is a dotted
 `key=value` override over `_config.RunCfg`. Point it at a run with `run_name=...`:

@@ -26,7 +26,7 @@ story + open work is in `docs/HANDOFF.md`.
   `env -u PYTHONPATH uv sync --group isaaclab` (heavy; isaacsim+isaaclab from the nvidia
   index). The group needs **numpy<2** — core numpy/scipy stay unpinned so Sim 5.1 governs.
 - **Run an example**:
-  `env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -m isaacflight.examples.pd_hover [--headless]`
+  `env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -m isaacflight.examples.classical_nav [--headless]`
 - **Lint**: `uvx ruff@0.9.0 check <files>`; the prek pre-commit hook runs ruff **0.15.12**
   (88 cols, google docstrings, preview). Keep everything ruff-clean.
 - **Type checker is `ty`** (`ty.toml` + `scripts/gen_isaac_lsp.py` for the `.lsp/` overlay,
@@ -60,7 +60,7 @@ story + open work is in `docs/HANDOFF.md`.
   - **lab** (`isaacflight/lab/`): the concrete isaaclab impls — `ArticulationVehicle`
     (Vehicle over an Articulation tensor view) and `LabVectorizedEnv` (the kernel composed
     into a `DirectRLEnv`). These import isaaclab → need a booted app first.
-  - **examples** (`isaacflight/examples/`): runnable demos (`pd_hover`, `smoke`,
+  - **examples** (`isaacflight/examples/`): runnable demos (`classical_nav`, `smoke`,
     `smoke_runner`, `train`/`play` — rsl_rl PPO over `LabVectorizedEnv`, configured by
     `_config.py` (OmegaConf `RunCfg`) + `_builders.py`) + `_scene.py` (IDR-style
     lighting/ground). Not imported by the kernel.
