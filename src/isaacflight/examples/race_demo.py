@@ -69,11 +69,14 @@ class RaceShowcaseEnv(LabVectorizedEnv):
         h = _GATE_SIZE / 2.0
         th = 0.06  # bar thickness
         span = _GATE_SIZE  # bars span the full window so corners meet at (+/-h, +/-h)
-        bars = [  # (name, local offset, half-extents): frame in the local X-Z plane
-            ("t", (0, 0, h), (span, th, th)),
-            ("b", (0, 0, -h), (span, th, th)),
-            ("l", (-h, 0, 0), (th, th, span)),
-            ("r", (h, 0, 0), (th, th, span)),
+        # Frame in the local Y-Z plane (window normal = local +x). RaceTask's gate
+        # normal is [cos yaw, sin yaw, 0] = RotateZ(yaw)*x_hat, so the drone threads
+        # along local +x -- unlike isaacrace, whose frame normal is local +y.
+        bars = [  # (name, local offset, half-extents)
+            ("t", (0, 0, h), (th, span, th)),
+            ("b", (0, 0, -h), (th, span, th)),
+            ("l", (0, -h, 0), (th, th, span)),
+            ("r", (0, h, 0), (th, th, span)),
         ]
         gates = list(zip(_DEFAULT_GATE_POS, _DEFAULT_GATE_YAW, strict=True))
         for e, origin in enumerate(origins):
@@ -86,7 +89,7 @@ class RaceShowcaseEnv(LabVectorizedEnv):
                         origin[0] + gpos[0], origin[1] + gpos[1], origin[2] + gpos[2]
                     )
                 )
-                x.AddRotateZOp().Set(math.degrees(gyaw))  # local y -> gate normal
+                x.AddRotateZOp().Set(math.degrees(gyaw))  # local x -> gate normal
                 color = (
                     Gf.Vec3f(0.15, 0.8, 0.2) if i == 0 else Gf.Vec3f(0.95, 0.45, 0.08)
                 )
