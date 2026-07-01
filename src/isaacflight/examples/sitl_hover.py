@@ -6,12 +6,14 @@ and the motion feeds back as genuine `Imu`/`LocalPosition` -> HIL sensors -- clo
 loop PX4 expects (unlike the synthetic `sitl_smoke`). A command link (14540) drives PX4;
 the verdict checks the TRUE position climbs.
 
-Two command modes over the same rig:
+Command modes over the same rig (`docs/OFFBOARD.md`):
   * default -- AUTO.TAKEOFF: the loop arms + `NAV_TAKEOFF`s to a fixed height (PX4 owns
     the trajectory).
-  * `--offboard` -- OFFBOARD: a `Px4Commander` + `HoverPilot` stream position setpoints
-    the runner ticks each step; PX4's controllers track them (WE own the trajectory) --
-    the programmatic-control path (`docs/OFFBOARD.md`).
+  * `--offboard` -- OFFBOARD: a `Px4Commander` streams setpoints the runner ticks each
+    step; PX4 tracks them (WE own the trajectory). The pilot picks the modality:
+    `HoverPilot` (position hold, default), `--square s` (a `WaypointPilot` route), or
+    `--rate` (a `RatePilot` -> body-rate + thrust, so only PX4's rate loop is in the
+    loop -- the racing / policy seam; `--yaw_rate` spins yaw to show rate tracking).
 
 The vehicle is PX4's own iris USD: force-at-links applies each rotor's thrust at its
 rotor-link, so PhysX forms roll/pitch from the iris's native mass/inertia/arms -- what
@@ -44,6 +46,13 @@ parser.add_argument("--arm_at", type=int, default=1000, help="AUTO: step to arm"
 parser.add_argument("--offboard", action="store_true", help="OFFBOARD, not AUTO")
 parser.add_argument("--alt", type=float, default=1.5, help="offboard hover height [m]")
 parser.add_argument("--square", type=float, default=0.0, help="square side [m]")
+parser.add_argument("--rate", action="store_true", help="body-rate+thrust (RatePilot)")
+parser.add_argument(
+    "--yaw_rate", type=float, default=0.5, help="rate: yaw-rate [rad/s]"
+)
+parser.add_argument(
+    "--hover_thrust", type=float, default=0.5, help="rate: hover collect."
+)
 parser.add_argument(
     "--prestream", type=int, default=1000, help="offboard setpoints before mode request"
 )
@@ -83,6 +92,7 @@ from isaacflight.mavlink.lockstep import (  # noqa: E402
 from isaacflight.mavlink.offboard import (  # noqa: E402
     HoverPilot,
     Px4Commander,
+    RatePilot,
     WaypointPilot,
 )
 from isaacflight.mavlink.px4_backend import Px4Backend  # noqa: E402
@@ -289,6 +299,15 @@ try:
             # tolerance 0.3 m skips PX4's slow asymptotic final approach; a short dwell
             # (40 steps ~ 0.16 s in-tolerance) settles the corner without stalling.
             pilot = WaypointPilot(waypoints, tolerance=0.3, min_dwell_steps=40)
+        elif args.rate:
+            # body-rate + thrust: PX4's rate loop is the only PX4 controller; our
+            # stabilizer (level + altitude-hold + a yaw spin) is the policy seam.
+            pilot = RatePilot(
+                target_alt=args.alt,
+                hover_thrust=args.hover_thrust,
+                yaw_rate=args.yaw_rate,
+                device=args.device,
+            )
         else:
             pilot = HoverPilot(torch.tensor([0.0, 0.0, args.alt], device=args.device))
         commander = Px4Commander(
@@ -315,6 +334,7 @@ try:
     max_alt = 0.0
     px4_alt = 0.0  # PX4's EKF height estimate (up [m]); LOCAL_POSITION_NED is z-down
     px4_vz = 0.0  # PX4's EKF vertical velocity estimate (up [m/s])
+    yaw_meas: list[float] = []  # --rate: true body yaw-rate samples while flying
     for k in range(args.steps):
         try:
             runner.step()
@@ -374,6 +394,11 @@ try:
             phase = f" phase={commander.state}" if args.offboard else ""
             if args.square > 0.0:  # which square corner we're chasing
                 phase += f" wp={pilot.index}/{pilot.num_waypoints - 1}"
+            if args.rate:  # true body yaw-rate (should track --yaw_rate)
+                wz = float(st.angular_velocity[0][2])
+                if armed:
+                    yaw_meas.append(wz)
+                phase += f" wz={wz:+.2f}"
             log(
                 f"k={k} armed={armed}{phase} "
                 f"pos=({p[0]:+.2f},{p[1]:+.2f},{p[2]:+.2f}) "
@@ -390,6 +415,13 @@ try:
         ok = commander.ready and pilot.done and max_alt > args.alt * 0.6
         wp = f"{pilot.index}/{pilot.num_waypoints - 1}"
         target = f"offboard square (wp={wp} done={pilot.done})"
+    elif (
+        args.offboard and args.rate
+    ):  # flew on body-rate + thrust; PX4 tracked our rate
+        meas = sum(yaw_meas) / len(yaw_meas) if yaw_meas else 0.0
+        tracked = abs(meas - args.yaw_rate) <= 0.2
+        ok = commander.ready and max_alt > args.alt * 0.6 and tracked
+        target = f"offboard rate (yaw cmd={args.yaw_rate:+.2f} meas={meas:+.2f})"
     elif args.offboard:  # entered OFFBOARD + armed AND climbed toward the setpoint
         ok = commander.ready and max_alt > args.alt * 0.6
         target = f"offboard hover (state={commander.state}, >{args.alt * 0.6:.1f} m)"

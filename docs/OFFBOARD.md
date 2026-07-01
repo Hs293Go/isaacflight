@@ -238,9 +238,20 @@ loop* in SITL, then hardware. (Coordinate with the RL track before wiring a poli
   `[OK] PX4-flown offboard square (wp=6/6 done=True)`. *Tuning note:* PX4's position
   controller approaches each setpoint asymptotically, so a tight 0.2 m tolerance stalled
   advancement; 0.3 m (skip the slow tail) + a 40-step dwell traces the route cleanly.
-- **P4 — racing modality (body-rate + thrust)** — next: `AttitudeTarget` body-rate path +
-  a `RatePilot`; the seam where the racer's policy flies the real PX4 rate loop. Coordinate
-  with the RL track before wiring a policy in.
+- **P4 — racing modality (body-rate + thrust) ✅ LIVE-VALIDATED.**
+  `RatePilot` emits `AttitudeTarget(body_rate, thrust)` — PX4's rate loop is the only PX4
+  controller in the loop, so the outer loop (here a stand-in level + altitude-hold + a
+  commanded yaw-rate; a policy later) lives in the pilot. `--rate`/`--yaw_rate`/
+  `--hover_thrust` on the example; the verdict checks PX4's measured yaw-rate tracks the
+  command. `test_offboard.py` covers the control law (emits rate+thrust not attitude; tilt
+  -> leveling body-rate; level+at-target -> only the yaw-rate at hover collective).
+  **Live (real PX4, headless):** entered OFFBOARD + armed on the rate+thrust stream, took
+  off + held **1.5 m** (altitude PD on collective), stayed **level** (roll/pitch ~0° --
+  leveling sign confirmed correct), and spun yaw at the commanded 0.5 rad/s with PX4's
+  rate loop tracking true `wz` to ~0.02 rad/s → `[OK] offboard rate (cmd +0.50 meas +0.50)`.
+  Coordinate with the RL track before wiring a real policy into the `RatePilot` seam.
+  *(Op note: the live boot needs a clear GPU -- a concurrent Isaac session fails CUDA init;
+  wait for it to exit rather than running two.)*
 
 ## Sources
 

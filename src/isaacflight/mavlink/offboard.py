@@ -133,6 +133,64 @@ class WaypointPilot(Pilot):
         return PositionTarget(position=target, yaw=self._yaw)
 
 
+class RatePilot(Pilot):
+    """Body-rate + thrust setpoints (`SET_ATTITUDE_TARGET`) -- the racing/RL primitive.
+
+    PX4's RATE loop is the ONLY PX4 controller in the loop; the outer loop lives HERE --
+    exactly where a policy (state -> body-rate + collective) plugs in. A stand-in
+    stabilizer fills that seat: a P law levels roll/pitch, a PD law holds
+    altitude via collective thrust, and yaw spins at a commanded rate -- enough to fly
+    and to show PX4 tracking our body rates. Body rate is FLU (the `AttitudeTarget`
+    converts FLU -> FRD at the wire); thrust is normalized collective [0, 1].
+    """
+
+    def __init__(
+        self,
+        *,
+        target_alt: float,
+        hover_thrust: float = 0.5,
+        yaw_rate: float = 0.0,
+        kp_att: float = 5.0,
+        kp_alt: float = 0.2,
+        kd_alt: float = 0.15,
+        device: str = "cpu",
+    ):
+        """Wire the stand-in stabilizer.
+
+        Args:
+            target_alt: altitude to hold [m, ENU up].
+            hover_thrust: normalized collective at hover (~weight/max; iris ~ 0.5).
+            yaw_rate: commanded body yaw-rate [rad/s] (0 holds heading; nonzero spins).
+            kp_att: P gain, roll/pitch angle [rad] -> leveling body-rate [rad/s].
+            kp_alt: P gain, altitude error [m] -> collective.
+            kd_alt: D gain, vertical velocity [m/s] -> collective (damps the climb).
+            device: device for the emitted body-rate tensor (match the vehicle).
+        """
+        self._alt = target_alt
+        self._hover = hover_thrust
+        self._yaw_rate = yaw_rate
+        self._kp_att = kp_att
+        self._kp_alt = kp_alt
+        self._kd_alt = kd_alt
+        self._device = device
+
+    def setpoint(self, state: State, t: float) -> AttitudeTarget:
+        """Level roll/pitch, hold altitude on collective, spin yaw at the command."""
+        from isaacflight import conversions
+        from isaacflight.mavlink.setpoints import AttitudeTarget
+
+        roll, pitch, _ = conversions.quat_xyzw_to_euler_xyz(state.attitude[0]).tolist()
+        z = float(state.position[0, 2])
+        vz = float(state.linear_velocity[0, 2])
+        thrust = self._hover + self._kp_alt * (self._alt - z) - self._kd_alt * vz
+        thrust = min(1.0, max(0.0, thrust))
+        body_rate = torch.tensor(
+            [-self._kp_att * roll, -self._kp_att * pitch, self._yaw_rate],
+            device=self._device,
+        )
+        return AttitudeTarget(body_rate=body_rate, thrust=thrust)
+
+
 class OffboardSession:
     """Drive PX4 into armed OFFBOARD: pre-stream -> request -> confirm -> arm -> track.
 

@@ -17,10 +17,12 @@ from types import SimpleNamespace
 from pymavlink import mavutil
 import torch
 
+from isaacflight import conversions
 from isaacflight.mavlink.command_link import Px4CommandLink
 from isaacflight.mavlink.offboard import (
     HoverPilot,
     Px4Commander,
+    RatePilot,
     WaypointPilot,
     _is_offboard,
 )
@@ -153,3 +155,38 @@ def test_waypoint_pilot_reports_done_at_the_last_waypoint():
     # holds the last waypoint (does not wrap to 0)
     sp = pilot.setpoint(_at([1.0, 0.0, 1.5]), 0.0)
     assert pilot.index == 1 and torch.equal(sp.position, wps[1])
+
+
+def _pose(*, rpy=(0.0, 0.0, 0.0), z=1.5, vz=0.0) -> SimpleNamespace:
+    """State stub for RatePilot: attitude (from euler), altitude z, vertical vel vz."""
+    att = conversions.euler_xyz_to_quat_xyzw(torch.tensor(rpy))
+    return SimpleNamespace(
+        attitude=att[None],
+        position=torch.tensor([[0.0, 0.0, z]]),
+        linear_velocity=torch.tensor([[0.0, 0.0, vz]]),
+    )
+
+
+def test_rate_pilot_emits_rate_and_thrust_not_attitude():
+    """A body-rate + thrust target: attitude ignored, rates + collective commanded."""
+    sp = RatePilot(target_alt=1.5).setpoint(_pose(), 0.0)
+    assert sp.attitude is None and sp.body_rate is not None and sp.thrust is not None
+
+
+def test_rate_pilot_levels_roll_pitch_and_lifts_when_low():
+    """Tilted + below target: body-rate opposes tilt, collective rises past hover."""
+    pilot = RatePilot(target_alt=1.5, hover_thrust=0.5, kp_att=5.0, kp_alt=0.2)
+    sp = pilot.setpoint(_pose(rpy=(0.1, -0.05, 0.0), z=1.0, vz=0.2), 0.0)
+    assert sp.body_rate[0] < 0.0  # +roll -> negative roll-rate (level)
+    assert sp.body_rate[1] > 0.0  # -pitch -> positive pitch-rate (level)
+    assert sp.thrust > 0.5  # below target (kd damps the 0.2 m/s climb) -> above hover
+
+
+def test_rate_pilot_passes_the_commanded_yaw_rate_at_a_settled_hover():
+    """Level + at target: only the commanded yaw-rate remains, thrust == hover."""
+    pilot = RatePilot(target_alt=1.5, hover_thrust=0.5, yaw_rate=0.5)
+    sp = pilot.setpoint(_pose(rpy=(0.0, 0.0, 0.0), z=1.5, vz=0.0), 0.0)
+    assert sp.body_rate[0] == pytest.approx(0.0)  # level -> no roll-rate
+    assert sp.body_rate[1] == pytest.approx(0.0)  # level -> no pitch-rate
+    assert sp.body_rate[2] == pytest.approx(0.5)  # commanded yaw-rate (FLU)
+    assert sp.thrust == pytest.approx(0.5)  # at target -> hover collective
