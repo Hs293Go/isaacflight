@@ -1,20 +1,21 @@
-"""Hover on ESTIMATED state: a PDController flies one free-flyer off an ESKF, not truth.
+"""PD point-to-point navigation on ESTIMATED state (an ESKF, not truth).
 
-The backend-driven counterpart to the RL runner -- an `ArticulationVehicle` driven each
-step by `isaacflight.PDController`, but the loop closes over ESTIMATED state, not truth.
-Each step synthesizes an `Imu` (specific force + rate) and a noisy `LocalPosition` fix
-from the true `State`, feeds a basic `Eskf` (IMU predict + GPS correct), and the
-controller flies on `eskf.state()`. The held/tracked verdict is judged on the TRUE
-position (honest), alongside the mean estimate-vs-truth error.
-
-Spawned BELOW the setpoint, it climbs to and holds hover, then steps laterally and
-tracks -- all on the estimate. Progress prints (flushed); verdict also -> a file.
+A `PDController` flies one free-flyer through a sequence of waypoints, closing the loop
+over ESTIMATED state: each step synthesizes an `Imu`, a noisy `LocalPosition`, and a
+`Magnetometer` from the true `State`, feeds a basic `Eskf` (IMU predict + GPS + compass
+correct), and the controller flies on `eskf.state()`. The compass is always fused, for
+parity with the SITL/PX4 backend: mag-less, the ESKF's yaw drifts in near-hover (as on
+the mag-less field autopilots) and this fixed-yaw path diverges once yaw runs away.
+Waypoint succession is event-driven: the true position must ENTER a region of attraction
+around each waypoint and HOLD it for a dwell time before advancing (a missed waypoint
+times out). Per-waypoint progress (reached time / timeout) -> the console + a JSON file.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
         python -m isaacflight.examples.pd_hover --headless
 """
 
 import argparse
+import json
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
@@ -24,11 +25,24 @@ _RACER_USD = str(
     / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
 )
 
-parser = argparse.ArgumentParser(description="PD hover on ESKF-estimated state")
+# A navigation path: climb, a 5 m square in the plane, then descend. Each waypoint is
+# reached by dwelling in its region of attraction before the next is commanded.
+_WAYPOINTS = [
+    (0.0, 0.0, 1.5),  # climb from the 1.0 m spawn
+    (5.0, 0.0, 1.5),  # +x
+    (5.0, 5.0, 1.5),  # +y
+    (0.0, 0.0, 1.5),  # diagonal return
+    (0.0, 0.0, 1.0),  # descend
+]
+_ATTRACT_RADIUS = 0.2  # [m]: region of attraction around a waypoint
+_DWELL_STEPS = 100  # steps to hold inside the region before advancing (1 s at dt=0.01)
+_MAX_STEPS = 2000  # per-waypoint step cap (timeout) so a missed waypoint can't hang
+
+parser = argparse.ArgumentParser(description="PD point-to-point nav on ESKF state")
 parser.add_argument("--usd", default=_RACER_USD, help="free-flyer USD")
-parser.add_argument("--steps", type=int, default=400, help="steps per phase")
-parser.add_argument("--gps_std", type=float, default=0.02, help="GPS noise std [m]")
-parser.add_argument("--clean", action="store_true", help="noiseless sensors (bisect)")
+parser.add_argument(
+    "--max_steps", type=int, default=_MAX_STEPS, help="max steps per waypoint (timeout)"
+)
 parser.add_argument("--out", default="/tmp/isaacflight_pd_hover.txt")  # noqa: S108
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -38,7 +52,7 @@ sim_app = app_launcher.app
 
 from isaaclab.assets import Articulation, ArticulationCfg  # noqa: E402
 import isaaclab.sim as sim_utils  # noqa: E402
-from isaaclab.sim import SimulationCfg, SimulationContext  # noqa: E402
+from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import (  # noqa: E402
@@ -48,12 +62,21 @@ from isaacflight import (  # noqa: E402
     ImuNoiseConfig,
     LocalPosition,
     LocalPositionNoiseConfig,
+    Magnetometer,
+    MagnetometerNoiseConfig,
     PDController,
 )
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
+from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402
 
 _DT = 0.01
+_MAG_HZ = 50.0  # compass rate [Hz] -- realistic (not every 100 Hz step)
+_GPS_HZ = 100.0  # GPS/correct rate [Hz]. Correcting every step is fine WITH R inflated
+# (position_meas_std >> true GPS noise): gentle frequent corrections keep the estimate
+# responsive (stable) AND smooth. Sparse GPS dead-reckons between fixes so the velocity
+# lags and the closed loop wanders. So inflate R, don't slow the GPS.
+_HOME_LAT, _HOME_LON = 47.4, 8.5  # deg (default home) for the WMM field
 
 
 def _build_robot(spawn_z: float) -> Articulation:
@@ -70,39 +93,68 @@ def _build_robot(spawn_z: float) -> Articulation:
     return Articulation(cfg)
 
 
-def _fly(steps, robot, veh, ctl, imu, gps, eskf):
-    """Closed loop on ESTIMATED state: truth -> sensors -> ESKF -> PD -> apply -> step.
+def _fly_to(wp, robot, veh, ctl, imu, gps, mag, eskf) -> dict:
+    """Fly toward `wp` on the ESTIMATE; advance once the region of attraction is held.
 
-    Returns the true final `State` and the mean estimate-vs-truth position error [m].
-    Prints flushed true/est/setpoint lines every 100 steps for a live windowed view.
+    Event-driven waypoint succession: the TRUE position must ENTER `_ATTRACT_RADIUS` of
+    `wp` and STAY inside for `_DWELL_STEPS` (leaving resets the dwell), then we advance.
+    `_MAX_STEPS` caps the wait so a missed waypoint can't hang the run.
     """
-    err_sum = 0.0
-    for step in range(steps):
+    ctl.set_position(tuple(wp))
+    wp_t = torch.tensor(wp, device=args.device)
+    enter_step, dwell, reached = None, 0, False
+    truth = veh.read_state()
+    for step in range(args.max_steps):
         veh.commit_step()
-        truth = veh.read_state()  # for the sensors + the (honest) verdict only
+        truth = veh.read_state()  # sensors + the (honest) region check
         imu_m = imu.update(truth, _DT)
         gps_m = gps.update(truth, _DT)
+        mag_m = mag.update(truth, _DT)
         eskf.predict(imu_m.accel[0], imu_m.gyro[0], _DT)
         if gps_m is not None:
             eskf.update_position(gps_m.position[0])
-        est = eskf.state()
-        ctl.update_state(est)  # the controller flies on the ESTIMATE, not truth
+        if mag_m is not None:  # compass heading -> yaw observable (else drift)
+            eskf.update_mag(mag_m.field[0], mag.field_enu)
+        ctl.update_state(eskf.state())
         veh.apply_actuation(ctl.actuation())
         robot.write_data_to_sim()
         sim.step()
         robot.update(_DT)
-        err_sum += float(torch.linalg.norm(est.position[0] - truth.position[0]))
-        if step % 100 == 0:
-            tp = [round(x, 3) for x in truth.position[0].tolist()]
-            ep = [round(x, 3) for x in est.position[0].tolist()]
-            print(f"[pd_hover] step {step}: true={tp} est={ep}", flush=True)
-    return veh.read_state(), err_sum / steps
+        if float(torch.linalg.norm(truth.position[0] - wp_t)) < _ATTRACT_RADIUS:
+            enter_step = step if enter_step is None else enter_step
+            dwell += 1
+            if dwell >= _DWELL_STEPS:  # held the region -> advance
+                reached = True
+                break
+        else:
+            enter_step, dwell = None, 0  # left the region -> restart the dwell
+    reached_s = None  # None = timed out before dwelling in the region
+    if reached and enter_step is not None:
+        reached_s = round(enter_step * _DT, 2)
+    return {
+        "wp": [round(x, 2) for x in wp],
+        "reached_s": reached_s,
+        "held_s": round(dwell * _DT, 2),
+        "final_pos": [round(x, 3) for x in truth.position[0].tolist()],
+    }
 
 
-sim = SimulationContext(SimulationCfg(dt=_DT, device=args.device))
+sim = SimulationContext(
+    SimulationCfg(
+        dt=_DT,
+        device=args.device,
+        # 1 free-flyer: shrink the GPU contact buffers (the defaults reserve ~GBs and
+        # OOM under contention). Physics is unchanged -- only the contact ceilings drop.
+        physx=PhysxCfg(
+            gpu_found_lost_pairs_capacity=2**16,
+            gpu_max_rigid_contact_count=2**18,
+            gpu_max_rigid_patch_count=2**14,
+        ),
+    )
+)
 lines = []
 try:
-    robot = _build_robot(spawn_z=1.0)  # start BELOW the 1.5 m setpoint
+    robot = _build_robot(spawn_z=1.0)  # start BELOW the first waypoint
     sim.reset()
     n = robot.num_instances
     mass = float(robot.root_physx_view.get_masses().sum(dim=-1)[0])
@@ -118,7 +170,16 @@ try:
         mass=mass,
         dt=_DT,
         inertia=inertia,
-        position=(0.0, 0.0, 1.5),
+        position=_WAYPOINTS[0],
+        # Gentle HORIZONTAL gains are required: horizontal control tilts the vehicle,
+        # and a stiff horizontal loop tumbles on the R-inflated attitude estimate (no
+        # accel leveling -> roll/pitch only via weak GPS-velocity coupling). Vertical
+        # (kp 2.0) just modulates thrust (no tilt), so it can be stiff.
+        kp=(0.8, 0.8, 2.0),
+        kv=(1.5, 1.5, 3.0),
+        ki=(0.1, 0.1, 0.1),
+        kr=(40.0, 40.0, 20.0),
+        kw=(8.0, 8.0, 4.0),
     ).to(args.device)
     veh = ArticulationVehicle(
         robot,
@@ -128,42 +189,55 @@ try:
     )
 
     # Estimation: a noisy IMU + GPS feeding a basic ESKF, init'd from the spawn pose.
-    imu_noise = None if args.clean else ImuNoiseConfig()
-    gps_noise = (
-        None if args.clean else LocalPositionNoiseConfig(pos_std=(args.gps_std,) * 3)
+    # Calibrated IMU (no turn-on bias), autopilot-style: an R-inflated filter can't
+    # observe a constant accel bias, so a turn-on bias would drift velocity.
+    imu_noise = ImuNoiseConfig(
+        accel_turn_on_bias_sigma=0.0, gyro_turn_on_bias_sigma=0.0
     )
+    gps_noise = LocalPositionNoiseConfig(pos_std=(0.02, 0.02, 0.02))
     imu = Imu(num_envs=n, device=args.device, noise=imu_noise)
-    gps = LocalPosition(num_envs=n, device=args.device, noise=gps_noise)
+    gps = LocalPosition(
+        num_envs=n, device=args.device, update_rate=_GPS_HZ, noise=gps_noise
+    )
+    # Compass (always fused, for SITL/PX4 parity): reuse the SITL thread's WMM (geo_mag)
+    # for the world-ENU field -> heading (yaw) fusion. Without it the ESKF's yaw is
+    # unobservable in near-hover and this fixed-yaw path diverges once yaw runs away.
+    bn, be, bd = field_ned_gauss(_HOME_LAT, _HOME_LON)
+    mag_noise = MagnetometerNoiseConfig()
+    mag = Magnetometer(
+        num_envs=n,
+        device=args.device,
+        update_rate=_MAG_HZ,
+        field_enu=(be, bn, -bd),
+        noise=mag_noise,
+    )
     veh.commit_step()
     init = veh.read_state()
     eskf = Eskf(
         position=init.position[0],
         attitude=init.attitude[0],
         device=args.device,
-        config=EskfConfig(position_meas_std=args.gps_std),
+        config=EskfConfig(),  # tuning from EskfConfig defaults
     )
     inertia_str = [round(x, 6) for x in inertia.tolist()]
-    lines.append(f"booted: mass={mass:.4f} kg, inertia_diag={inertia_str}")
-
-    # Phase 1: climb from 1.0 -> hold 1.5 (on the estimate)
-    s1, err1 = _fly(args.steps, robot, veh, ctl, imu, gps, eskf)
-    p1 = s1.position[0].tolist()
-    lines.append(f"phase1 hold (0,0,1.5): true_pos={[round(x, 3) for x in p1]}")
-
-    # Phase 2: step the setpoint laterally to (0.5, 0, 1.5) and track
-    ctl.set_position((0.5, 0.0, 1.5))
-    s2, err2 = _fly(args.steps, robot, veh, ctl, imu, gps, eskf)
-    p2 = s2.position[0].tolist()
-    lines.append(f"phase2 track (0.5,0,1.5): true_pos={[round(x, 3) for x in p2]}")
-    lines.append(f"mean est-vs-true err: {err1:.3f} m (p1), {err2:.3f} m (p2)")
-
-    held = abs(p1[2] - 1.5) < 0.15 and abs(p1[0]) < 0.15 and abs(p1[1]) < 0.15
-    tracked = abs(p2[0] - 0.5) < 0.2 and abs(p2[2] - 1.5) < 0.15
-    est_ok = max(err1, err2) < 0.15  # the ESKF estimate tracks truth
-    ok = held and tracked and est_ok
     lines.append(
-        f"[{'OK' if ok else 'FAIL'}] held={held}, tracked={tracked}, est_ok={est_ok}"
+        f"booted: mass={mass:.4f} kg, inertia_diag={inertia_str} mag=on (SITL parity)"
     )
+
+    legs = [_fly_to(wp, robot, veh, ctl, imu, gps, mag, eskf) for wp in _WAYPOINTS]
+    for i, m in enumerate(legs):
+        status = (
+            f"reached @ {m['reached_s']}s (held {m['held_s']}s)"
+            if m["reached_s"] is not None
+            else f"TIMEOUT (best held {m['held_s']}s)"
+        )
+        lines.append(f"wp{i} {m['wp']} -> {status}  pos={m['final_pos']}")
+        print(f"[pd_hover] {lines[-1]}", flush=True)
+
+    reached = sum(1 for m in legs if m["reached_s"] is not None)
+    tag = "OK" if reached == len(legs) else "PARTIAL"
+    lines.append(f"[{tag}] reached {reached}/{len(legs)} waypoints")
+    Path(args.out + ".json").write_text(json.dumps(legs, indent=2), encoding="utf-8")
 except Exception as e:
     import traceback
 

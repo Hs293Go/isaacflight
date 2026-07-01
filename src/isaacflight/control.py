@@ -21,6 +21,7 @@ batch-native so one controller can hold N vehicles.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -52,6 +53,8 @@ class PDController(Backend):
         kr: tuple[float, float, float] = (120.0, 120.0, 40.0),
         kw: tuple[float, float, float] = (16.0, 16.0, 8.0),
         i_limit: float = 1.0,
+        i_band: float = 0.3,
+        tilt_max: float = 0.52,
     ):
         """Construct the controller.
 
@@ -72,6 +75,11 @@ class PDController(Backend):
             kr: attitude-error gains (3,) [1/s^2] (angular accel per unit SO(3) error).
             kw: body-rate gains (3,) [1/s].
             i_limit: symmetric per-axis integrator clamp [m.s] (anti-windup).
+            i_band: integrate the position error only within this radius [m] of the
+                setpoint (held at zero farther out) -- anti-windup for a long transit.
+            tilt_max: max commanded tilt [rad] (~0.52 = 30 deg). Caps the horizontal
+                force so a large position error can't demand an extreme tilt that
+                overshoots + clamps the allocator -- big moves become accel-limited.
         """
         # Force-at-links control allocation: [Fz, tau_x, tau_y] -> per-rotor thrust. The
         # rotor +z forces give collective + r x F roll/pitch (the vehicle applies them
@@ -85,6 +93,8 @@ class PDController(Backend):
         self.dt = float(dt)
         self.gravity = float(gravity)
         self.i_limit = float(i_limit)
+        self.i_band = float(i_band)
+        self._tilt_max = float(tilt_max)
         self._sp_pos = torch.tensor(position, dtype=torch.float32)
         self._sp_yaw = float(yaw)
         self.kp = torch.tensor(kp)
@@ -125,10 +135,22 @@ class PDController(Backend):
         # ---- Loop 1: position/velocity (+ integral) -> thrust + desired attitude ----
         e_pos = self._sp_pos - s.position
         e_vel = -s.linear_velocity  # velocity setpoint is 0 (hold)
-        self._i = (self._i + e_pos * self.dt).clamp(-self.i_limit, self.i_limit)
+        # Anti-windup: integrate the position error only WITHIN `i_band` of the setpoint
+        # (zero farther out). Unconditional integration saturated each transit -> the
+        # error grew leg-over-leg and the horizontal loop diverged.
+        near = (e_pos.norm(dim=-1, keepdim=True) < self.i_band).to(e_pos.dtype)
+        self._i = near * (self._i + e_pos * self.dt).clamp(-self.i_limit, self.i_limit)
         f_des = self.kp * e_pos + self.kv * e_vel + self.ki * self._i
         f_des[..., 2] += self.gravity  # gravity feed-forward (ENU up)
         force_des = self._mass[..., None] * f_des  # (n, 3)
+        # Tilt limit: cap the horizontal force so the tilt stays <= tilt_max. A large
+        # position error otherwise demands an extreme tilt (1.4 m -> ~41 deg) that
+        # overshoots + clamps the allocator, and the horizontal loop diverges.
+        f_xy = force_des[..., :2]
+        f_xy_max = force_des[..., 2:3].clamp(min=1e-3) * math.tan(self._tilt_max)
+        fn = f_xy.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        scale = (f_xy_max / fn).clamp(max=1.0)
+        force_des = torch.cat([f_xy * scale, force_des[..., 2:3]], dim=-1)
 
         b3 = rot[..., 2]  # body-up in world
         thrust = (force_des * b3).sum(dim=-1)  # project onto body-up

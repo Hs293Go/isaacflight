@@ -41,10 +41,16 @@ class EskfConfig:
     gyro_noise_density: float = 0.05
     accel_bias_random_walk: float = 0.001
     gyro_bias_random_walk: float = 0.0001
-    position_meas_std: float = 0.5  # GPS std [m]
-    init_pos_std: float = 0.5
-    init_att_std: float = 0.2  # rad
-    init_vel_std: float = 1.0
+    position_meas_std: float = 0.1  # R inflated ~5x over injected GPS -> smooth vel
+    mag_meas_std: float = 0.05  # compass heading meas std [rad] -- the yaw reference
+    # SMALL init covariance: pd_hover inits from the (known) spawn pose at rest, so be
+    # confident. A large init-P + R-inflation makes the first corrections big and
+    # poorly-constrained -> a spurious velocity is injected before P settles, and the
+    # controller chases it into a boot-shoot. (The autopilot uses P0=Identity because
+    # its R=0.5 keeps the gain tiny.)
+    init_pos_std: float = 0.1
+    init_att_std: float = 0.1  # rad
+    init_vel_std: float = 0.1
     init_accel_bias_std: float = 0.1
     init_gyro_bias_std: float = 0.01
 
@@ -151,8 +157,45 @@ class Eskf:
         gain = self.P @ h.mT @ torch.linalg.inv(s)  # (15, 3)
         dx = gain @ innovation  # (15,)
         self._inject(dx)
-        ident = torch.eye(_TANGENT, device=self._dev)
-        self.P = (ident - gain @ h) @ self.P
+        ikh = torch.eye(_TANGENT, device=self._dev) - gain @ h
+        # Joseph form: keeps P symmetric positive-definite in float32 (the plain (I-KH)P
+        # loses PD, then the next innovation-cov inverse goes singular).
+        self.P = ikh @ self.P @ ikh.mT + gain @ r_meas @ gain.mT
+        self.P = 0.5 * (self.P + self.P.mT)  # keep symmetric
+
+    def update_mag(self, field_body: torch.Tensor, field_world: torch.Tensor) -> None:
+        """Correct HEADING (yaw only) from a body field vs its world-ENU reference.
+
+        Fuses a SCALAR heading, not the raw 3-vector. A 3-axis field update lets the
+        filter explain the residual with spurious roll/pitch -- the (large) vertical
+        field has more leverage on the horizontal components than yaw does -- corrupting
+        the attitude the accel + GPS already pin down. Rotating the measured field to
+        world with the current estimate, the yaw error is the heading gap between it and
+        the reference; updating only the world-vertical (yaw) dof keeps the mag to its
+        one observable direction (standard EKF mag-heading fusion, cf. PX4 ECL). Makes
+        yaw observable (IMU + GPS alone leave it dead-reckoning + drifting).
+        `field_world` is the reference Earth field, e.g. from `geo_mag`.
+        """
+        field_body = field_body.reshape(3)
+        field_world = field_world.reshape(3)
+        r = so3.quat_to_matrix(self.q)  # body -> world
+        meas_world = r @ field_body  # measured field back to world via the estimate
+        a_meas = torch.atan2(meas_world[1], meas_world[0])  # ENU horizontal heading
+        a_ref = torch.atan2(field_world[1], field_world[0])
+        d = a_ref - a_meas
+        innovation = torch.atan2(torch.sin(d), torch.cos(d))  # wrapped heading residual
+        h = torch.zeros((1, _TANGENT), device=self._dev)
+        h[0, 3:6] = r[2, :]  # d(world heading)/d(attitude error): the world-up row of R
+        r_meas = torch.tensor([[self.cfg.mag_meas_std**2]], device=self._dev)
+
+        s = h @ self.P @ h.mT + r_meas
+        gain = self.P @ h.mT @ torch.linalg.inv(s)  # (15, 1)
+        dx = (gain * innovation).reshape(_TANGENT)
+        self._inject(dx)
+        ikh = torch.eye(_TANGENT, device=self._dev) - gain @ h
+        # Joseph form: keeps P symmetric positive-definite in float32 (the plain (I-KH)P
+        # loses PD, then the next innovation-cov inverse goes singular).
+        self.P = ikh @ self.P @ ikh.mT + gain @ r_meas @ gain.mT
         self.P = 0.5 * (self.P + self.P.mT)  # keep symmetric
 
     def _inject(self, dx: torch.Tensor) -> None:

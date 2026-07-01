@@ -28,6 +28,9 @@ from isaacflight.sensors import (
     LocalPosition,
     LocalPositionMeasurement,
     LocalPositionNoiseConfig,
+    Magnetometer,
+    MagnetometerMeasurement,
+    MagnetometerNoiseConfig,
     Sensor,
 )
 from isaacflight.state import State
@@ -50,6 +53,9 @@ __all__ = [
     "LocalPositionMeasurement",
     "LocalPositionNoiseConfig",
     "LockstepRunner",
+    "Magnetometer",
+    "MagnetometerMeasurement",
+    "MagnetometerNoiseConfig",
     "Motor",
     "PDController",
     "Quadrotor",

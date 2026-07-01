@@ -78,6 +78,13 @@ class LocalPositionMeasurement:
     position: torch.Tensor  # (..., 3) ENU position [m]
 
 
+@dataclass
+class MagnetometerMeasurement:
+    """Body-frame magnetic field reading -- a heading reference for the ESKF."""
+
+    field: torch.Tensor  # (..., 3) body-frame magnetic field [unit]
+
+
 # ------------------------------------------------------------------------ noise model
 @dataclass
 class ImuNoiseConfig:
@@ -98,6 +105,13 @@ class LocalPositionNoiseConfig:
     """ENU position noise (default trace to autopilot `reported_pos_std_dev`)."""
 
     pos_std: tuple[float, float, float] = (0.5, 0.5, 0.5)  # per-axis std [m]
+
+
+@dataclass
+class MagnetometerNoiseConfig:
+    """Magnetometer white-noise std (unit field); small -> a firm heading reference."""
+
+    field_std: float = 0.01
 
 
 class _GaussMarkovNoise:
@@ -266,3 +280,53 @@ class LocalPosition(Sensor):
         else:
             pos = pos.clone()
         return LocalPositionMeasurement(position=pos)
+
+
+class Magnetometer(Sensor):
+    """Body-frame magnetic field `R_world->body @ field_enu` -- a HEADING reference.
+
+    The Earth field's horizontal component rotates with yaw in the body frame, so the
+    ESKF can OBSERVE heading -- unobservable from IMU + GPS alone (yaw otherwise
+    dead-reckons + drifts). `field_enu` is the reference field in world ENU (default
+    North + 45 deg down, unit); pass a `MagnetometerNoiseConfig` for white noise, None
+    for the clean reading.
+    """
+
+    sensor_type = "magnetometer"
+
+    def __init__(
+        self,
+        num_envs: int,
+        device: torch.device | str,
+        *,
+        field_enu: tuple[float, float, float] = (0.0, 0.707, -0.707),
+        update_rate: float = 0.0,
+        noise: MagnetometerNoiseConfig | None = None,
+        generator: torch.Generator | None = None,
+    ):
+        """Build the magnetometer; normalize + cache the world-ENU reference field."""
+        super().__init__()
+        self._n = num_envs
+        self.update_rate = update_rate
+        self._device = torch.device(device)
+        self._gen = generator
+        f = torch.tensor(field_enu, dtype=torch.float32, device=self._device)
+        self._field = f / f.norm().clamp_min(1e-9)  # unit world-ENU reference
+        self._std = None if noise is None else float(noise.field_std)
+
+    def update(self, state: State, dt: float) -> MagnetometerMeasurement | None:
+        """Body-frame field (+ white noise if configured); None if not yet due."""
+        if not self._due(dt):
+            return None
+        world = self._field.expand(state.attitude.shape[0], 3)
+        field = quat_rotate(quat_conjugate(state.attitude), world)  # world -> body
+        if self._std is not None:
+            field += self._std * torch.randn(
+                field.shape, device=field.device, generator=self._gen
+            )
+        return MagnetometerMeasurement(field=field)
+
+    @property
+    def field_enu(self) -> torch.Tensor:
+        """The unit world-ENU reference field (the ESKF mag update needs it)."""
+        return self._field
