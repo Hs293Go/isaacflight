@@ -1,0 +1,14 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Generated Isaac Sim / Isaac Lab LSP overlay (symlinks into .venv; rebuild via
+# scripts/gen_isaac_lsp.py after every `uv sync`). ty.toml IS committed.
+.lsp/
