@@ -32,10 +32,8 @@ class EnvCfg:
     num_envs: int = 4096
     episode_length_s: float = 8.0
     collide_crash: bool = False  # race: gates are kill-planes (IDR parity)
-    effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim)
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
     plant: str | None = None  # override motor: None | "linear" | "classical"
-    rate_penalty: float = 0.001  # idr reward rate penalty (51-gate racer used 5e-4)
     max_thrust: float | None = None  # override the airframe's per-rotor max thrust [N]
 
 

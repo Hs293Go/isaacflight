@@ -29,7 +29,7 @@ from isaacflight.tasks import HoverTask, RaceTask
 if TYPE_CHECKING:
     from omegaconf import DictConfig
 
-_TASK_OBS_DIM = {"hover": HoverTask.OBS_DIM, "race": RaceTask.OBS_DIM, "idr": 20}
+_TASK_OBS_DIM = {"hover": HoverTask.OBS_DIM, "race": RaceTask.OBS_DIM}
 
 
 def make_env_cfg(
@@ -44,10 +44,8 @@ def make_env_cfg(
     env_cfg.task = cfg.task  # "hover" | "race" -> which kernel Task the env hosts
     env_cfg.observation_space = _TASK_OBS_DIM[cfg.task]  # must match the chosen task
     env_cfg.collide_crash = cfg.env.collide_crash
-    env_cfg.effectiveness = cfg.env.effectiveness
     env_cfg.airframe = cfg.env.airframe  # conf/airframe/<name>.yaml
     env_cfg.plant = cfg.env.plant  # optional motor-kind override
-    env_cfg.rate_penalty = cfg.env.rate_penalty
     env_cfg.max_thrust = cfg.env.max_thrust  # optional max-thrust override
     # The USD lives in the airframe spec -> set it BEFORE the scene is built (the runner
     # re-reads the spec for the geometry/motor once the mass is known post-spawn).

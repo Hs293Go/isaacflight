@@ -69,10 +69,8 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     target: tuple[float, float, float] = (0.0, 0.0, 1.5)  # hover setpoint
     spawn_noise: float = 0.3  # uniform +/- box around the init pose [m]
     collide_crash: bool = False  # race: off-window gate-plane crossing is fatal (IDR)
-    effectiveness: bool = False  # use IDR's classical plant (faithful sim2sim, path a)
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
     plant: str = ""  # override the airframe motor: "" (spec) | "linear" | "classical"
-    rate_penalty: float = 0.001  # idr: reward -= this * |body rates| (racer used 5e-4)
     max_thrust: float = 0.0  # override per-rotor max thrust [N] (0 = spec)
 
 
@@ -104,25 +102,11 @@ class LabVectorizedEnv(DirectRLEnv):
         )
         # Pluggable Task over the same env/loop (the runner docstring's promise): swap
         # the racing course / manipulation reach without touching the step pipeline.
-        if cfg.task == "idr":  # sim2sim: host IDR's RaceCourseTorch (20-d build_obs)
-            from isaacflight.examples._idr_task import IDRRaceTask
-
-            self._task = IDRRaceTask(self.num_envs, dev, rate_penalty=cfg.rate_penalty)
-        elif cfg.task == "race":
+        if cfg.task == "race":
             self._task = RaceTask(self.num_envs, dev, collide_crash=cfg.collide_crash)
         else:
             self._task = HoverTask(self.num_envs, dev, target=cfg.target)
         self._actions = torch.zeros((self.num_envs, 4), device=dev)
-        # Optional faithful IDR classical plant (path a): action + velocity -> a body
-        # wrench + the REAL lagged motor_w for the obs (not the simple thrust curve).
-        self._eff = None
-        if cfg.effectiveness:
-            from isaacflight.examples._effectiveness import EffectivenessQuadrotor
-
-            mass = self._robot.root_physx_view.get_masses().sum(dim=-1).to(dev)
-            self._eff = EffectivenessQuadrotor(
-                self.num_envs, dev, mass, dt_s=self.cfg.sim.dt
-            )
 
     def _setup_scene(self):
         self._robot = Articulation(self.cfg.robot)
@@ -137,19 +121,10 @@ class LabVectorizedEnv(DirectRLEnv):
     # ------------------------------------------------------------- step pipeline
     def _pre_physics_step(self, actions: torch.Tensor):
         self._actions = actions.clamp(-1.0, 1.0)
-        if hasattr(self._task, "set_command"):  # IDR obs needs motor_w (~ the command)
-            self._task.set_command(self._actions)
         self._task.pre_step(self._vehicle.read_state())
         self._vehicle.commit_step()  # latch v_before for the accel finite-diff
 
     def _apply_action(self):
-        if self._eff is not None:  # faithful IDR classical plant (effectiveness model)
-            vb = self._robot.data.root_lin_vel_b
-            force, torque = self._eff.wrench(self._actions, vb)
-            self._vehicle.apply_actuation(Actuation(wrench=(force, torque)))
-            if hasattr(self._task, "set_motor_state"):  # the REAL motor_w for the obs
-                self._task.set_motor_state(self._eff.motor_state)
-            return
         # Force-at-links: per-rotor thrust at the rotor links (PhysX forms r x F) + the
         # yaw couple on the body -- favored over the deprecated lumped mixing.
         thrust, yaw = self._quad.thrusts(self._actions, self.cfg.sim.dt)
@@ -158,9 +133,6 @@ class LabVectorizedEnv(DirectRLEnv):
         self._vehicle.apply_actuation(
             Actuation(rotor_thrust=thrust, body_torque=body_torque)
         )
-        ms = self._quad.motor_state  # IF's real motor state -> the IDR obs motor_w slot
-        if ms is not None and hasattr(self._task, "set_motor_state"):
-            self._task.set_motor_state(ms)
 
     def _get_observations(self) -> dict:
         return {"policy": self._task.observation(self._vehicle.read_state())}
@@ -181,8 +153,6 @@ class LabVectorizedEnv(DirectRLEnv):
         self._task.reset(env_ids)
         self._vehicle.reset(env_ids)
         self._quad.reset(env_ids)  # no-op for InstantMotor; resets the LaggedMotor
-        if self._eff is not None:
-            self._eff.reset(env_ids)
         spawn = self._task.initial_state(env_ids)
         if spawn is not None:
             # Task owns the spawn (racing: behind a random gate). ENU-FLU -> Isaac: add

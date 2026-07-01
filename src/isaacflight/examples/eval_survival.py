@@ -8,8 +8,8 @@ that truncated without crashing), and mean episode length -- the exact triple ID
 97% survival GPU racer). Loading mirrors `play.py`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
-        isaacflight.examples.eval_survival task=idr env.effectiveness=true \
-        run_name=race_idr_full play.num_envs=256 env.episode_length_s=12 --headless
+        isaacflight.examples.eval_survival task=race run_name=race_gf \
+        play.num_envs=256 env.episode_length_s=12 --headless
 """
 
 import argparse
