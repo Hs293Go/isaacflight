@@ -901,6 +901,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
+    { name = "omegaconf" },
     { name = "scipy" },
     { name = "torch" },
 ]
@@ -920,6 +921,7 @@ sitl = [
 [package.metadata]
 requires-dist = [
     { name = "numpy" },
+    { name = "omegaconf", specifier = ">=2.3.1" },
     { name = "scipy" },
     { name = "torch" },
 ]
