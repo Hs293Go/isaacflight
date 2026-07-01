@@ -252,6 +252,12 @@ loop* in SITL, then hardware. (Coordinate with the RL track before wiring a poli
   Coordinate with the RL track before wiring a real policy into the `RatePilot` seam.
   *(Op note: the live boot needs a clear GPU -- a concurrent Isaac session fails CUDA init;
   wait for it to exit rather than running two.)*
+- **Refactor -- example split ✅.** The `sitl_hover --offboard/--square/--rate` flag-soup was
+  split by control paradigm over a shared rig (`examples/_sitl.py`: `build_iris_rig`, prop
+  spin, drag, `SitlLog`, `resolve_steps`): `sitl_hover` = AUTO.TAKEOFF, `sitl_waypoint_nav` =
+  offboard position (hover / `--square`), `sitl_rate_control` = offboard body-rate. `--steps`
+  is now `0`=auto-size-to-mission, warning if an explicit value is too short (the demo used
+  to just cut off at the step budget). Each example is a focused, self-contained loop.
 
 ## Sources
 
