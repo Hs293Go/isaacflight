@@ -13,6 +13,7 @@ Isaac swallows stdout (carb owns the console), so results go to a file.
 """
 
 import argparse
+import os
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
@@ -81,6 +82,7 @@ def _run(thrust: float, robot: Articulation, veh: ArticulationVehicle):
 
 sim = SimulationContext(SimulationCfg(dt=_DT, device=args.device))
 lines = []
+ok = False  # verdict; a crash before the OK/FAIL line leaves this False
 try:
     robot = _build_robot()
     sim.reset()  # initializes the physics tensor views
@@ -122,5 +124,6 @@ except Exception as e:
 
     lines += ["[FAIL] " + repr(e), traceback.format_exc()]
 
+print("\n".join(lines), flush=True)  # console verdict (flushed stdout reaches carb)
 Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
-sim_app.close()
+os._exit(0 if ok else 1)  # exit code = verdict; skip Isaac's hanging close()

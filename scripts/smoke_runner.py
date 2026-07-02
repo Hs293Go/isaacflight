@@ -13,6 +13,7 @@ Isaac swallows stdout, so results go to a file.
 """
 
 import argparse
+import os
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
@@ -49,6 +50,7 @@ def _roll(env, actions_fn, steps: int) -> tuple[float, float, bool]:
 
 
 lines = []
+ok = False  # verdict; a crash before the OK/FAIL line leaves this False
 try:
     cfg = LabVectorizedEnvCfg()
     cfg.scene.num_envs = args.num_envs
@@ -83,5 +85,6 @@ except Exception as e:
 
     lines += ["[FAIL] " + repr(e), traceback.format_exc()]
 
+print("\n".join(lines), flush=True)  # console verdict (flushed stdout reaches carb)
 Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
-sim_app.close()
+os._exit(0 if ok else 1)  # exit code = verdict; skip Isaac's hanging close()
