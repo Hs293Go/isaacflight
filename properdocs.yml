@@ -57,6 +57,7 @@ exclude_docs: |
   FORCE_MODEL.md
   SITL_BACKEND.md
   OFFBOARD.md
+  DIRECT_ACTUATOR.md
 
 plugins:
   - search

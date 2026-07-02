@@ -159,6 +159,49 @@ The lockstep gate is the crux: PX4 won't emit `HIL_ACTUATOR_CONTROLS` until it h
 for that reply. Physics and the autopilot therefore advance in exact lockstep — one HIL exchange
 per PhysX tick.
 
+## Sim2real: fly PX4 from an external controller
+
+The examples above command PX4 themselves. The **passive harness**
+(`examples/sitl_launch.py`) does the opposite — it runs the Isaac↔HIL↔PX4 plant loop and
+*nothing else*, so an **external** controller flies PX4. That same controller then flies real
+hardware unchanged: this is the sim2real seam.
+
+```mermaid
+flowchart LR
+    C["external controller<br/>(QGC · ROS2 node)"] -->|MAVLink / uXRCE-DDS| PX4
+    PX4 -->|HIL_ACTUATOR_CONTROLS| I["Isaac (passive plant)"]
+    I -->|HIL_SENSOR / HIL_GPS| PX4
+```
+
+Two things change versus the lockstep examples, both required for offboard control under HIL:
+
+- **Real-time, non-blocking HIL.** `Px4Backend(realtime=True)` uses `LockstepSession.poll`
+  (drain-once, reuse the last command) instead of the blocking `exchange`, and the loop is
+  paced to wall-clock — so a PX4 cycle stalled servicing a mode-switch can't deadlock the sim.
+- **No commander.** The harness never arms or sends setpoints; it only keeps a GCS heartbeat
+  alive and (once) applies the DDS-under-HIL params (`UXRCE_DDS_SYNCT=0`, `COM_DISARM_*=0`).
+
+Because the plant is **source-agnostic**, either pilot works:
+
+- **QGroundControl** over PX4's MAVLink GCS link — arm, take off, fly a mission. (Supported by
+  the passive design; the DDS path below is the validated one.)
+- **A ROS2 node** over **uXRCE-DDS**. isaacflight speaks no DDS: PX4 is the hub
+  (`PX4 ←HIL/MAVLink→ Isaac` and `PX4 ←uXRCE-DDS→ your node`), and PX4's computed actuators
+  return to Isaac on the unchanged HIL link. `--agent` launches the Micro XRCE-DDS Agent (the
+  PX4↔ROS2 bridge) for you.
+
+```bash
+# passive plant + PX4 + the DDS Agent; then fly PX4 from your ROS2 node (or QGC)
+env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES \
+    uv run --group isaaclab --group sitl \
+    python -m isaacflight.examples.sitl_launch --headless --agent
+```
+
+`scripts/direct_actuator_test.sh` drives the whole loop unattended (harness + a controller +
+a setpoint stream + a settle verdict). The controller is an overridable env var, so it flies
+*your* node — e.g. direct-actuator (`ActuatorMotors`) motor-level control round-tripping through
+PX4's arm/saturation gate, back over HIL, into Isaac.
+
 ## Where to go next
 
 - **[Vehicle Abstraction](vehicle_abstraction.md)** — the vehicle/actuation/sensor contract SITL rides on.
