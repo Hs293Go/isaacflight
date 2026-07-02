@@ -14,7 +14,7 @@ batched, non-blocking step(action) machinery. The lockstep/SITL `Backend` round-
 lives only in the `LockstepRunner`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -m isaacflight.examples.smoke_runner --headless
+        python scripts/smoke_runner.py --headless
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.lab.vehicle import ArticulationVehicle
 from isaacflight.tasks import HoverTask, RaceTask
 
-# Borrowed free-flyer asset (see examples/smoke.py); vendor our own later.
+# Borrowed free-flyer asset (see scripts/smoke_vehicle.py); vendor our own later.
 _RACER_USD = str(
     Path(__file__).resolve().parents[4]
     / "isaac-drone-racing/src/isaacrace/assets/racer.usd"

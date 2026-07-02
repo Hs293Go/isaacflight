@@ -43,7 +43,9 @@ parser.add_argument("--usd", default=_RACER_USD, help="free-flyer USD")
 parser.add_argument(
     "--max_steps", type=int, default=_MAX_STEPS, help="max steps per waypoint (timeout)"
 )
-parser.add_argument("--out", default="/tmp/isaacflight_classical_nav.txt")  # noqa: S108
+parser.add_argument(
+    "--out", default=None, help="verdict + JSON mirror (default: console only)"
+)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 
@@ -237,12 +239,16 @@ try:
     reached = sum(1 for m in legs if m["reached_s"] is not None)
     tag = "OK" if reached == len(legs) else "PARTIAL"
     lines.append(f"[{tag}] reached {reached}/{len(legs)} waypoints")
-    Path(args.out + ".json").write_text(json.dumps(legs, indent=2), encoding="utf-8")
+    if args.out:  # opt-in mirror; the console print is the demo's real output
+        Path(args.out + ".json").write_text(
+            json.dumps(legs, indent=2), encoding="utf-8"
+        )
 except Exception as e:
     import traceback
 
     lines += ["[FAIL] " + repr(e), traceback.format_exc()]
 
 print("\n".join(lines), flush=True)  # console (Isaac shows flushed stdout)
-Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+if args.out:  # opt-in file mirror (agents/CI); default run is console-only
+    Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
 sim_app.close()

@@ -9,7 +9,7 @@ end-to-end through the kernel contracts -- the keystone before the DirectRLEnv r
 Isaac swallows stdout (carb owns the console), so results go to a file.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -m isaacflight.examples.smoke --headless
+        python scripts/smoke_vehicle.py --headless
 """
 
 import argparse
@@ -41,7 +41,7 @@ from isaaclab.sim import SimulationCfg, SimulationContext  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import Actuation  # noqa: E402
-from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
+from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402, PLC2701
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 
 _DT = 0.01
