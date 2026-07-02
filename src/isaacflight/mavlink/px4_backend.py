@@ -44,6 +44,7 @@ class Px4Backend:
         device: str = "cpu",
         baro_noise: float = 0.005,
         mag_noise: float = 0.001,
+        realtime: bool = False,
     ):
         """Wire the backend to a lockstep session.
 
@@ -61,8 +62,13 @@ class Px4Backend:
                 pressure as STALE and refuses to arm, so dither it like a real sensor.
             mag_noise: std [gauss] of magnetometer noise -- same STUCK trap as the baro
                 (a held craft's field is constant, so PX4 freezes it; yaw never aligns).
+            realtime: if True, use the non-blocking `session.poll` (PX4 real-time, no
+                lockstep) instead of the blocking `exchange` -- the passive-harness path
+                where an EXTERNAL controller (ROS2/DDS) flies PX4; the last-known motor
+                command is reused between updates. Default False = lockstep `exchange`.
         """
         self._session = session
+        self._realtime = realtime
         self._codec = codec
         self._home = home
         self._n = n_rotors
@@ -86,6 +92,15 @@ class Px4Backend:
     def last_controls(self) -> list[float] | None:
         """PX4's raw normalized motor outputs from the last exchange (for debugging)."""
         return self._last_controls
+
+    @property
+    def armed(self) -> bool:
+        """Whether PX4's last HIL_ACTUATOR_CONTROLS reported the vehicle armed.
+
+        Read straight off the HIL link, so the passive harness sees the arm state an
+        EXTERNAL (DDS) controller set without needing a MAVLink command link.
+        """
+        return self._session.armed
 
     def wait_ready(self, timeout: float = 10.0) -> bool:
         """Block (up to `timeout`) for PX4's first heartbeat before lockstepping."""
@@ -141,9 +156,18 @@ class Px4Backend:
             vel_ned = conversions.vec_enu_ned(self._state.linear_velocity[0]).tolist()
             gps = (lat, lon, alt, vel_ned)
 
-        controls = self._session.exchange(
-            self._utime, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro, gps=gps
-        )
+        if self._realtime:
+            # Passive harness: PX4 runs real-time under an external (DDS) controller.
+            # Non-blocking -- reuse the last-known command between PX4 updates.
+            controls = self._session.poll(
+                self._utime, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro, gps=gps
+            )
+            if controls is None:
+                controls = self._last_controls  # None only during warmup
+        else:
+            controls = self._session.exchange(
+                self._utime, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro, gps=gps
+            )
         self._last_controls = controls
         if controls is None:  # warmup: PX4 not commanding yet -> idle the motors (-1)
             return Actuation(rotor=torch.full((1, self._n), -1.0, device=self._device))

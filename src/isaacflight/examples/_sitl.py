@@ -181,6 +181,7 @@ def build_iris_rig(
     device: str,
     usd: str | None = None,
     spawn_z: float = 0.15,
+    realtime: bool = False,
 ) -> Rig:
     """Build the full iris HIL rig (Isaac + sensors + backend + prop-spin + drag).
 
@@ -188,6 +189,10 @@ def build_iris_rig(
     launch PX4 AFTER this returns (PX4 dials into the bound port). The iris USD carries
     none_iris's native mass + inertia -- NO override; force-at-links forms roll/pitch
     from the USD's own rotor links (docs/FORCE_MODEL.md).
+
+    `realtime=True` makes the backend non-blocking (PX4 real-time, no lockstep) -- the
+    passive-harness path where an external DDS controller flies PX4; the caller paces
+    its own loop to wall-clock. Default (lockstep) suits the self-contained examples.
     """
     af = load_airframe("iris")  # conf/airframe/iris.yaml: USD + geometry + motor
     usd = usd or af.usd
@@ -229,7 +234,9 @@ def build_iris_rig(
     home = GeodeticHome()
     # motor_order is identity: our Quadrotor rotors are in PX4's CA_ROTOR order, so PX4
     # motor i drives our rotor i directly.
-    backend = Px4Backend(session, codec, home=home, n_rotors=4, dt=DT, device=device)
+    backend = Px4Backend(
+        session, codec, home=home, n_rotors=4, dt=DT, device=device, realtime=realtime
+    )
 
     # Decimate rendering to ~30 fps (physics stays 250 Hz). In WINDOWED mode, rendering
     # every physics step starves the lockstep -> jittery sensor cadence -> slow EKF

@@ -113,6 +113,19 @@ def test_statustext_is_deduped_across_pumps():
     assert second.new_statustexts == []  # deduped -- already seen
 
 
+def test_set_param_sends_a_param_set():
+    """set_param encodes a PARAM_SET (INT32) PX4 reads as the value."""
+    link, px4 = _link_and_px4()
+    link.set_param("UXRCE_DDS_SYNCT", 0)
+    got = {m.get_type(): m for m in px4.recv()}
+    assert "PARAM_SET" in got
+    ps = got["PARAM_SET"]
+    pid = ps.param_id if isinstance(ps.param_id, str) else ps.param_id.decode()
+    assert pid.rstrip("\x00") == "UXRCE_DDS_SYNCT"
+    assert ps.param_value == pytest.approx(0.0)
+    assert ps.param_type == _M.MAV_PARAM_TYPE_INT32
+
+
 def test_send_setpoint_streams_a_position_target_to_px4():
     """send_setpoint puts an encoded SET_POSITION_TARGET_LOCAL_NED on the wire."""
     link, px4 = _link_and_px4()

@@ -103,19 +103,9 @@ class LockstepSession:
         Raises:
             LockstepTimeoutError: if no actuator reply arrives within `timeout`.
         """
-        now = self._clock()
-        if now - self._last_heartbeat >= 1.0:
-            self._transport.send(self._codec.heartbeat())
-            self._last_heartbeat = now
-
-        self._transport.send(
-            self._codec.hil_sensor(
-                time_usec, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro
-            )
+        self._send_sensors(
+            time_usec, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro, gps=gps
         )
-        if gps is not None:
-            lat, lon, alt, vel_ned = gps
-            self._transport.send(self._codec.hil_gps(time_usec, lat, lon, alt, vel_ned))
 
         # Block for the reply, but only AFTER the first actuator. In warmup PX4 needs
         # several sensor samples to init its estimator before commanding; blocking on
@@ -136,3 +126,59 @@ class LockstepSession:
                     f"no HIL_ACTUATOR_CONTROLS within {self._timeout:.2f}s (PX4 hung?)"
                 )
             time.sleep(self._poll)
+
+    def _send_sensors(
+        self,
+        time_usec: int,
+        accel_frd: Sequence[float],
+        gyro_frd: Sequence[float],
+        *,
+        mag_frd: Sequence[float] | None = None,
+        baro: Sequence[float] | None = None,
+        gps: tuple[float, float, float, Sequence[float]] | None = None,
+    ) -> None:
+        """Send the ~1 Hz heartbeat + HIL_SENSOR (+ HIL_GPS) for this sim step."""
+        now = self._clock()
+        if now - self._last_heartbeat >= 1.0:
+            self._transport.send(self._codec.heartbeat())
+            self._last_heartbeat = now
+        self._transport.send(
+            self._codec.hil_sensor(
+                time_usec, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro
+            )
+        )
+        if gps is not None:
+            lat, lon, alt, vel_ned = gps
+            self._transport.send(self._codec.hil_gps(time_usec, lat, lon, alt, vel_ned))
+
+    def poll(
+        self,
+        time_usec: int,
+        accel_frd: Sequence[float],
+        gyro_frd: Sequence[float],
+        *,
+        mag_frd: Sequence[float] | None = None,
+        baro: Sequence[float] | None = None,
+        gps: tuple[float, float, float, Sequence[float]] | None = None,
+    ) -> list[float] | None:
+        """Non-blocking (real-time) HIL step: send sensors, drain once, return latest.
+
+        The lockstep-free sibling of `exchange` for the passive harness. PX4 runs
+        real-time (an external controller commands it over DDS), so we do NOT block for
+        the actuator reply -- we send the sensors and return the newest
+        HIL_ACTUATOR_CONTROLS already waiting, or None if none arrived this step (the
+        caller reuses the last-known command). No deadline, never raises: a stalled PX4
+        cycle (e.g. while it services a DDS mode switch) can't deadlock the sim -- the
+        failure the lockstep `exchange` hits here (per Pegasus's enable_lockstep=False).
+        """
+        self._send_sensors(
+            time_usec, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro, gps=gps
+        )
+        latest: list[float] | None = None
+        for msg in self._transport.recv(timeout=self._poll):
+            if msg.get_type() == "HIL_ACTUATOR_CONTROLS":
+                self._received_first = True
+                controls, mode = self._codec.actuator_controls(msg)
+                self._armed = bool(mode & _ARMED)
+                latest = controls
+        return latest

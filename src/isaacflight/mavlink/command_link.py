@@ -147,6 +147,21 @@ class Px4CommandLink:
         )
         self._transport.send(msg.pack(self._mav))
 
+    def set_param(
+        self, name: str, value: float, *, param_type: int = _M.MAV_PARAM_TYPE_INT32
+    ) -> None:
+        """Send a `PARAM_SET` to PX4 (INT32; PX4 reads param_value as the value).
+
+        Used by the passive harness to apply the DDS-offboard-under-HIL params
+        (`UXRCE_DDS_SYNCT=0`, `COM_DISARM_*=0`). Fire-and-forget over the GCS link; PX4
+        persists them on `param save`, so it only needs to land once.
+        """
+        pid = name.encode("ascii")[:16]  # PARAM_SET.param_id is char[16]
+        msg = self._mav.param_set_encode(
+            self._target_system, self._target_component, pid, float(value), param_type
+        )
+        self._transport.send(msg.pack(self._mav))
+
     def send_setpoint(self, target, *, time_boot_ms: int = 0) -> None:
         """Stream one offboard setpoint (a `PositionTarget`/`AttitudeTarget`) to PX4.
 

@@ -72,3 +72,33 @@ def test_disarmed_actuator_clears_armed_flag():
     px4.send(_px4_actuator_bytes([0.0, 0.0, 0.0, 0.0], armed=False))
     session.exchange(1, (0.0, 0.0, 9.81), (0.0, 0.0, 0.0))
     assert not session.armed
+
+
+def test_poll_is_nonblocking_and_returns_latest_actuator():
+    """poll (real-time path): sends sensors, returns the newest waiting actuator."""
+    sim, px4 = loopback_pair()
+    session = LockstepSession(HilCodec(), sim, timeout=1.0)
+    # two actuator frames queued -> poll returns the LATEST (freshest command).
+    px4.send(_px4_actuator_bytes([0.3, 0.3, 0.3, 0.3], armed=True))
+    px4.send(_px4_actuator_bytes([0.7, 0.7, 0.7, 0.7], armed=True))
+    out = session.poll(1000, (0.0, 0.0, 9.81), (0.0, 0.0, 0.0))
+    assert out is not None and out[0] == pytest.approx(0.7, abs=1e-6)
+    assert session.armed
+    assert "HIL_SENSOR" in {m.get_type() for m in px4.recv()}
+
+
+def test_poll_returns_none_when_no_actuator_waiting():
+    """No actuator queued -> poll returns None immediately (caller reuses last)."""
+    sim, _px4 = loopback_pair()
+    session = LockstepSession(HilCodec(), sim, timeout=1.0)
+    assert session.poll(1000, (0.0, 0.0, 9.81), (0.0, 0.0, 0.0)) is None
+
+
+def test_poll_never_deadlocks_when_px4_is_silent():
+    """The point of poll: a silent PX4 returns None, never raises (unlike exchange)."""
+    sim, px4 = loopback_pair()
+    session = LockstepSession(HilCodec(), sim, timeout=0.05, poll=0.002)
+    px4.send(_px4_actuator_bytes([0.5, 0.5, 0.5, 0.5], armed=True))
+    assert session.poll(1000, (0.0, 0.0, 9.81), (0.0, 0.0, 0.0)) is not None
+    # PX4 now silent (skipped a cycle for a DDS mode switch) -> poll copes, no raise.
+    assert session.poll(2000, (0.0, 0.0, 9.81), (0.0, 0.0, 0.0)) is None
