@@ -46,6 +46,12 @@ def main() -> int:
     parser.add_argument(
         "--px4_terminal", action="store_true", help="run PX4 in a new terminal window"
     )
+    parser.add_argument(
+        "--hil_rate",
+        type=float,
+        default=200.0,
+        help="HIL/physics rate [Hz]; 200 holds rtf~1 (250 drifts on modest GPUs)",
+    )
     parser.add_argument("--px4_log", default="/tmp/px4_sitl_launch.log")  # noqa: S108
     parser.add_argument("--agent_log", default="/tmp/xrce_agent.log")  # noqa: S108
     AppLauncher.add_app_launcher_args(parser)
@@ -57,12 +63,19 @@ def main() -> int:
     import time
 
     from isaacflight.examples import _sitl
-    from isaacflight.mavlink.command_link import Px4CommandLink
+    from isaacflight.mavlink.command_link import (
+        PARAM_INT32,
+        PARAM_REAL32,
+        Px4CommandLink,
+    )
     from isaacflight.mavlink.lockstep import LockstepTimeoutError
     from isaacflight.mavlink.px4_process import Px4Process
     from isaacflight.mavlink.runner import Px4LockstepRunner
     from isaacflight.mavlink.transport import MavutilTransport
     from isaacflight.mavlink.xrce_agent import XrceAgent
+
+    if args.hil_rate:
+        _sitl.DT = 1.0 / args.hil_rate  # patch before make_sim reads it (physics + HIL)
 
     def log(msg: str) -> None:
         """Flushed console line (reaches the terminal under AppLauncher)."""
@@ -70,9 +83,13 @@ def main() -> int:
 
     # The DDS-offboard-under-HIL PX4 params. UXRCE_DDS_SYNCT=0 is the key one: PX4 runs
     # sim-time but a ROS2 node stamps wall-clock; re-stamping the setpoint reads stale
-    # and PX4 refuses OFFBOARD. COM_DISARM_* stop the ground-test auto-disarm; `param
-    # save` persists them, so it's a one-time apply.
-    harness_params = {"UXRCE_DDS_SYNCT": 0, "COM_DISARM_LAND": 0, "COM_DISARM_PRFLT": 0}
+    # and PX4 refuses OFFBOARD. COM_DISARM_* disable the auto-disarm; they are FLOAT
+    # params (seconds), so they MUST be sent as REAL32 or PX4 rejects the set.
+    harness_params = (
+        ("UXRCE_DDS_SYNCT", 0, PARAM_INT32),
+        ("COM_DISARM_LAND", 0.0, PARAM_REAL32),
+        ("COM_DISARM_PRFLT", 0.0, PARAM_REAL32),
+    )
 
     sim = _sitl.make_sim(args.device)
     px4 = Px4Process(args.px4_dir, model="none_iris")
@@ -112,14 +129,16 @@ def main() -> int:
             cmd.wait_heartbeat(timeout=10)
             log(f"cmd link: PX4 sys={cmd.target_system} comp={cmd.target_component}")
             if not args.no_params:
-                for name, value in harness_params.items():
-                    cmd.set_param(name, value)
-                log(f"set PX4 params {harness_params} (persist with `param save`)")
+                for name, value, ptype in harness_params:
+                    cmd.set_param(name, value, param_type=ptype)
+                shown = {name: value for name, value, _ in harness_params}
+                log(f"set PX4 params {shown} (persist with `param save`)")
             log(
                 "PASSIVE harness running -- fly PX4 from QGroundControl or a ROS2 node "
                 "now (Ctrl-C to stop)"
             )
             k = 0
+            drift_warned = False
             t0 = time.perf_counter()
             while sim_app.is_running():
                 if args.steps and k >= args.steps:
@@ -129,7 +148,10 @@ def main() -> int:
                 except LockstepTimeoutError as e:  # unexpected in real-time mode
                     log(f"lockstep timeout: {e}")
                     break
-                cmd.pump()  # GCS heartbeat + drain status
+                # Pump the GCS link at ~25 Hz, not every 250 Hz step: the heartbeat only
+                # needs ~1 Hz and the telemetry recv+parse otherwise steals step budget.
+                if k % 10 == 0:
+                    cmd.pump()
                 target = t0 + (k + 1) * _sitl.DT  # pace to wall-clock
                 slack = target - time.perf_counter()
                 if slack > 0:
@@ -138,11 +160,25 @@ def main() -> int:
                     st = rig.vehicle.read_state()
                     p = st.position[0].tolist()
                     thr = [round(c, 2) for c in (rig.backend.last_controls or [])[:4]]
-                    rtf = (k * _sitl.DT) / max(1e-6, time.perf_counter() - t0)
+                    elapsed = time.perf_counter() - t0
+                    rtf = (k * _sitl.DT) / max(1e-6, elapsed)
+                    drift = elapsed - k * _sitl.DT  # wall - sim; grows while rtf < 1
                     log(
-                        f"k={k} armed={rig.backend.armed} rtf={rtf:.2f} "
+                        f"k={k} armed={cmd.armed} rtf={rtf:.2f} "
+                        f"drift={drift:+.2f}s "
                         f"pos=({p[0]:+.2f},{p[1]:+.2f},{p[2]:+.2f}) controls[:4]={thr}"
                     )
+                    # PX4 runs sim-time; a wall-clock DDS controller sees this
+                    # drift as a growing setpoint skew that excursions the craft
+                    # past ~1-2 s. Warn once so a silent rtf<1 isn't a mystery.
+                    if drift > 0.5 and not drift_warned:
+                        log(
+                            "WARNING: sim-time is >0.5s behind wall-clock (rtf<1). "
+                            "An external wall-clock (DDS offboard) controller sees a "
+                            "growing setpoint skew -> position excursions. Lower the "
+                            "HIL rate, reduce load, or run the controller on sim-time."
+                        )
+                        drift_warned = True
                 k += 1
     except KeyboardInterrupt:
         log("interrupted -- shutting down")

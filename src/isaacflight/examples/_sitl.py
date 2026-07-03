@@ -226,6 +226,7 @@ def build_iris_rig(
     gps = LocalPosition(
         num_envs=n,
         device=device,
+        update_rate=10.0,  # real GPS is ~5-10 Hz; 250 Hz HIL_GPS destabilizes EKF2
         noise=LocalPositionNoiseConfig(pos_std=(0.05, 0.05, 0.05)),
     )
     transport = bind_hil_transport()
@@ -238,21 +239,24 @@ def build_iris_rig(
         session, codec, home=home, n_rotors=4, dt=DT, device=device, realtime=realtime
     )
 
-    # Decimate rendering to ~30 fps (physics stays 250 Hz). In WINDOWED mode, rendering
-    # every physics step starves the lockstep -> jittery sensor cadence -> slow EKF
-    # convergence/arming. render=False only skips the draw; physics is identical.
-    render_every = max(1, round(1.0 / DT / 30.0))  # 250 Hz / 30 ~= 8
+    # Render only when there is a window. Headless HIL never draws, so skip render AND
+    # the cosmetic prop-spin below entirely -- both only steal from the real-time step
+    # budget (the SITL loop already runs near rtf=1 at 250 Hz). WINDOWED: decimate to
+    # ~30 fps; rendering every physics step starves the lockstep -> jittery sensor
+    # cadence -> slow EKF convergence/arming. render=False only skips the draw.
+    gui = sim.has_gui()
+    render_every = max(1, round(1.0 / DT / 30.0))  # 250 Hz / 30 ~= 8 (windowed only)
     phys_step = [0]
     # Spin the props (the iris rotor joints are passive): drive each at a rate ~ the
     # throttle, counter-rotating (yaw_signs). Cosmetic -- light counter-rotating rotors
     # net ~no gyroscopic torque, so flight is unchanged; force-at-links applies the real
-    # thrust at the links separately.
+    # thrust at the links separately. Windowed-only -- nothing to see when headless.
     rotor_joint_ids = robot.find_joints(".*")[0]
     spin_dir = torch.tensor(af.yaw_signs[: len(rotor_joint_ids)], device=device)
 
     def step_physics() -> None:
-        """Spin the props, push the wrench, advance PhysX one tick, refresh views."""
-        if rotor_joint_ids:
+        """Spin the props (windowed), push the wrench, tick PhysX, refresh views."""
+        if gui and rotor_joint_ids:
             ctl = backend.last_controls
             rate = 200.0 * sum(ctl[:4]) / 4.0 if ctl else 0.0  # rad/s ~ mean throttle
             robot.write_joint_velocity_to_sim(
@@ -260,7 +264,7 @@ def build_iris_rig(
             )
         robot.write_data_to_sim()
         phys_step[0] += 1
-        sim.step(render=phys_step[0] % render_every == 0)
+        sim.step(render=gui and phys_step[0] % render_every == 0)
         robot.update(DT)
 
     zero3 = torch.zeros(n, 3, device=device)
