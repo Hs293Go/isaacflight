@@ -30,7 +30,7 @@ class Vehicle(ABC):
         """Apply the rotor wrench and any joint efforts to the Articulation.
 
         The plant maps ``actuation.rotor`` to a body wrench
-        (``set_external_force_and_torque``); ``joint_effort`` / ``joint_position`` drive
+        (``set_forces_and_torques``); ``joint_effort`` / ``joint_position`` drive
         the arm joints. The racer omits the joint fields.
         """
 

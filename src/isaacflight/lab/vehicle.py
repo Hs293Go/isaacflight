@@ -2,7 +2,7 @@
 
 Reads the batched ENU-FLU `State` from the articulation tensor view (root_pos_w,
 root_quat_w, root_lin_vel_w, root_ang_vel_b) and applies `Actuation` — a rotor body
-wrench via `set_external_force_and_torque` plus optional joint efforts. The free-flyer
+wrench via the permanent wrench composer plus optional joint efforts. The free-flyer
 racer uses only the rotor channel; an aerial manipulator adds arm joints. The rotor
 read/apply path is proven in IDR's RacerEnv. This module duck-types the Articulation, so
 it imports without `isaaclab`; only the DirectRLEnv runner needs the full install.
@@ -104,7 +104,7 @@ class ArticulationVehicle(Vehicle):
         if actuation.rotor_thrust is not None and self._link_ids is not None:
             # Favored -- force-at-links: +z thrust at each rotor link (PhysX forms the
             # r x F roll/pitch + collective) and the yaw couple on the base body, in one
-            # batch set_external_force_and_torque over [rotor links..., base body].
+            # batch set_forces_and_torques over [rotor links..., base body].
             t = actuation.rotor_thrust
             n = t.shape[-1]
             forces = t.new_zeros((*t.shape[:-1], len(self._link_ids), 3))
@@ -114,17 +114,17 @@ class ArticulationVehicle(Vehicle):
                 forces[..., n, :] = actuation.body_force  # COM body force (drag/ground)
             if actuation.body_torque is not None:
                 torques[..., n, :] = actuation.body_torque  # yaw couple on the body
-            self._art.set_external_force_and_torque(
+            self._art.permanent_wrench_composer.set_forces_and_torques(
                 forces, torques, body_ids=self._link_ids
             )
         if actuation.wrench is not None:  # direct body-FLU wrench (effectiveness model)
             force, torque = actuation.wrench
-            self._art.set_external_force_and_torque(
+            self._art.permanent_wrench_composer.set_forces_and_torques(
                 force.unsqueeze(1), torque.unsqueeze(1), body_ids=self._body_id
             )
         if actuation.rotor is not None and self._plant is not None:
             force, torque = self._plant(actuation.rotor)
-            self._art.set_external_force_and_torque(
+            self._art.permanent_wrench_composer.set_forces_and_torques(
                 force.unsqueeze(1), torque.unsqueeze(1), body_ids=self._body_id
             )
         if actuation.joint_effort is not None:

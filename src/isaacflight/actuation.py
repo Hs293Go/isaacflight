@@ -19,7 +19,7 @@ class Actuation:
 
     Attributes:
         rotor: (..., n_rotors) per-rotor command (normalized motor / thrust); the plant
-          maps it to a body wrench (``set_external_force_and_torque``). DEPRECATED path
+          maps it to a body wrench (``set_forces_and_torques``). DEPRECATED path
           (manual mixing) -- prefer ``rotor_thrust``. None for joint-only vehicles.
         rotor_thrust: (..., n_rotors) per-rotor thrust [N] applied as a +z FORCE AT EACH
           ROTOR LINK (force-at-links); PhysX forms the r x F roll/pitch from the link
