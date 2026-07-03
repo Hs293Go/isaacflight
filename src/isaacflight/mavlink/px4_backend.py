@@ -93,15 +93,6 @@ class Px4Backend:
         """PX4's raw normalized motor outputs from the last exchange (for debugging)."""
         return self._last_controls
 
-    @property
-    def armed(self) -> bool:
-        """Whether PX4's last HIL_ACTUATOR_CONTROLS reported the vehicle armed.
-
-        Read straight off the HIL link, so the passive harness sees the arm state an
-        EXTERNAL (DDS) controller set without needing a MAVLink command link.
-        """
-        return self._session.armed
-
     def wait_ready(self, timeout: float = 10.0) -> bool:
         """Block (up to `timeout`) for PX4's first heartbeat before lockstepping."""
         return self._session.wait_heartbeat(timeout)
@@ -149,12 +140,16 @@ class Px4Backend:
         abs_p += float(torch.randn(())) * self._baro_noise  # dither: avoid PX4 STALE
         baro = (abs_p, baro_alt, 15.0)
 
+        # HIL_GPS only on a FRESH fix (consume it): real GPS is ~10 Hz, and sending it
+        # every 250 Hz step over-weights EKF2's position fusion -> a noisy velocity
+        # estimate ("vertical velocity unstable") + intermittent estimate glitches.
         gps = None
         if self._gps is not None:
             east, north, up = self._gps.position[0].tolist()
             lat, lon, alt = self._home.enu_to_geodetic(east, north, up)
             vel_ned = conversions.vec_enu_ned(self._state.linear_velocity[0]).tolist()
             gps = (lat, lon, alt, vel_ned)
+            self._gps = None  # consume: rate = the GPS sensor's update_rate, not 250 Hz
 
         if self._realtime:
             # Passive harness: PX4 runs real-time under an external (DDS) controller.
@@ -169,7 +164,12 @@ class Px4Backend:
                 self._utime, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro, gps=gps
             )
         self._last_controls = controls
-        if controls is None:  # warmup: PX4 not commanding yet -> idle the motors (-1)
+        # Idle only during warmup (no PX4 actuator message yet). PX4's SimulatorMavlink
+        # memsets HIL_ACTUATOR_CONTROLS and fills the outputs ONLY when armed, so a
+        # disarmed PX4 already streams all-zero controls -> _to_action maps 0 -> -1 ->
+        # motors idle on their own; no arm gate needed (and the HIL `mode` arm bit is an
+        # unreliable signal that once stranded the craft while PX4 flew -- no takeoff).
+        if controls is None:
             return Actuation(rotor=torch.full((1, self._n), -1.0, device=self._device))
         return Actuation(rotor=self._to_action(controls))
 

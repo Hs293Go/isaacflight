@@ -30,6 +30,11 @@ _M = mavutil.mavlink
 _ARMED = _M.MAV_MODE_FLAG_SAFETY_ARMED
 _INVALID = _M.MAV_AUTOPILOT_INVALID  # our GCS heartbeat uses this; PX4's does not
 
+# PARAM_SET types -- the announced type MUST match PX4's stored type (else rejected).
+# (COM_DISARM_* are FLOAT; UXRCE_DDS_SYNCT is INT32.)
+PARAM_INT32 = _M.MAV_PARAM_TYPE_INT32
+PARAM_REAL32 = _M.MAV_PARAM_TYPE_REAL32
+
 
 @dataclass
 class LinkStatus:
@@ -148,13 +153,14 @@ class Px4CommandLink:
         self._transport.send(msg.pack(self._mav))
 
     def set_param(
-        self, name: str, value: float, *, param_type: int = _M.MAV_PARAM_TYPE_INT32
+        self, name: str, value: float, *, param_type: int = PARAM_INT32
     ) -> None:
-        """Send a `PARAM_SET` to PX4 (INT32; PX4 reads param_value as the value).
+        """Send a `PARAM_SET` to PX4. `param_type` MUST match the param's stored type.
 
-        Used by the passive harness to apply the DDS-offboard-under-HIL params
-        (`UXRCE_DDS_SYNCT=0`, `COM_DISARM_*=0`). Fire-and-forget over the GCS link; PX4
-        persists them on `param save`, so it only needs to land once.
+        PX4 rejects a type-mismatched set, so pass `PARAM_REAL32` for FLOAT params
+        (e.g. `COM_DISARM_LAND` / `COM_DISARM_PRFLT`); the `PARAM_INT32` default suits
+        int params (e.g. `UXRCE_DDS_SYNCT`). Fire-and-forget over the GCS link; PX4
+        persists it on `param save`.
         """
         pid = name.encode("ascii")[:16]  # PARAM_SET.param_id is char[16]
         msg = self._mav.param_set_encode(

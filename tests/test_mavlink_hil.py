@@ -75,21 +75,19 @@ def test_geodetic_home_and_hil_gps_round_trip():
 
 
 def test_decode_hil_actuator_controls():
-    """A PX4-style HIL_ACTUATOR_CONTROLS decodes to normalized motor outputs + mode."""
+    """A PX4-style HIL_ACTUATOR_CONTROLS decodes to the normalized motor outputs."""
     from pymavlink import mavutil
 
     px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
     controls = [0.6, 0.55, 0.62, 0.58] + [0.0] * 12  # 16 outputs; quad on 0..3
-    armed = mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
-    buf = px4.hil_actuator_controls_encode(42, controls, armed, 0).pack(px4)
+    buf = px4.hil_actuator_controls_encode(42, controls, 0, 0).pack(px4)
 
     codec = HilCodec()
     msg = codec.decode(buf)[0]
     assert msg.get_type() == "HIL_ACTUATOR_CONTROLS"
-    out, mode = HilCodec.actuator_controls(msg)
+    out = HilCodec.actuator_controls(msg)
     assert len(out) == 16
     assert math.isclose(out[0], 0.6, abs_tol=1e-6)
-    assert mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
 
 
 def test_geo_mag_wmm_field_at_zurich():

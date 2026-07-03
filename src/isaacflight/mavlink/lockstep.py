@@ -16,15 +16,11 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from pymavlink import mavutil
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from isaacflight.mavlink.hil import HilCodec
     from isaacflight.mavlink.transport import Transport
-
-_ARMED = mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
 
 
 class LockstepTimeoutError(RuntimeError):
@@ -59,12 +55,6 @@ class LockstepSession:
         self._clock = clock
         self._last_heartbeat = float("-inf")
         self._received_first = False
-        self._armed = False
-
-    @property
-    def armed(self) -> bool:
-        """Whether the last actuator message reported the vehicle armed."""
-        return self._armed
 
     def wait_heartbeat(self, timeout: float = 10.0) -> bool:
         """Block (up to `timeout`) for PX4's first HEARTBEAT; True if received."""
@@ -116,9 +106,7 @@ class LockstepSession:
             for msg in self._transport.recv(timeout=self._poll):
                 if msg.get_type() == "HIL_ACTUATOR_CONTROLS":
                     self._received_first = True
-                    controls, mode = self._codec.actuator_controls(msg)
-                    self._armed = bool(mode & _ARMED)
-                    return controls
+                    return self._codec.actuator_controls(msg)
             if not self._received_first:
                 return None  # warmup: PX4 not commanding yet -- do not block
             if self._clock() >= deadline:
@@ -175,10 +163,12 @@ class LockstepSession:
             time_usec, accel_frd, gyro_frd, mag_frd=mag_frd, baro=baro, gps=gps
         )
         latest: list[float] | None = None
+        # Wait up to `self._poll` for PX4's reply: PX4 SITL runs lockstep and sends
+        # HIL_ACTUATOR_CONTROLS right AFTER our HIL_SENSOR, so a non-blocking (0) drain
+        # checks before the reply lands and never gets it -> idle -> grounded. No
+        # deadline (unlike exchange), so a stalled PX4 returns None instead of deadlock.
         for msg in self._transport.recv(timeout=self._poll):
             if msg.get_type() == "HIL_ACTUATOR_CONTROLS":
                 self._received_first = True
-                controls, mode = self._codec.actuator_controls(msg)
-                self._armed = bool(mode & _ARMED)
-                latest = controls
+                latest = self._codec.actuator_controls(msg)
         return latest

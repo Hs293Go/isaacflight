@@ -21,8 +21,6 @@ from isaacflight.mavlink.transport import loopback_pair
 from isaacflight.sensors import ImuMeasurement, LocalPositionMeasurement
 from isaacflight.state import State
 
-_ARMED = mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
-
 
 def _state() -> State:
     z = torch.zeros(1, 3)
@@ -38,7 +36,7 @@ def _state() -> State:
 def _px4_actuator_bytes(throttle4):
     mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
     controls = list(throttle4) + [0.0] * 12
-    return mav.hil_actuator_controls_encode(9, controls, _ARMED, 0).pack(mav)
+    return mav.hil_actuator_controls_encode(9, controls, 0, 0).pack(mav)
 
 
 def test_backend_sends_sensors_and_maps_actuator_to_action():
@@ -81,6 +79,50 @@ def test_backend_idles_motors_during_warmup():
     )
     act = backend.actuation()
     assert torch.allclose(act.rotor, torch.full((1, 4), -1.0))
+
+
+def test_backend_idles_when_px4_streams_zero_controls():
+    """Disarmed PX4 memsets HIL_ACTUATOR_CONTROLS to zero -> motors idle at -1.
+
+    PX4's SimulatorMavlink fills the outputs only when armed, so a disarmed craft
+    streams all-zero controls; 2*0-1 = -1 idles the motors without any arm gate.
+    """
+    sim, px4 = loopback_pair()
+    codec = HilCodec()
+    backend = Px4Backend(
+        LockstepSession(codec, sim, timeout=1.0), codec, home=GeodeticHome(), n_rotors=4
+    )
+    backend.update_state(_state())
+    backend.update_sensor(
+        "imu",
+        ImuMeasurement(accel=torch.tensor([[0.0, 0.0, 9.81]]), gyro=torch.zeros(1, 3)),
+    )
+    px4.send(_px4_actuator_bytes([0.0, 0.0, 0.0, 0.0]))
+    act = backend.actuation()
+    assert torch.allclose(act.rotor, torch.full((1, 4), -1.0))  # 2*0-1 = -1
+
+
+def test_hil_gps_is_sent_once_per_fresh_fix_not_every_step():
+    """A GPS fix is consumed -> HIL_GPS goes out on that step, not resent the next."""
+    sim, px4 = loopback_pair()
+    codec = HilCodec()
+    backend = Px4Backend(
+        LockstepSession(codec, sim, timeout=1.0), codec, home=GeodeticHome(), n_rotors=4
+    )
+    backend.update_state(_state())
+    imu = ImuMeasurement(accel=torch.tensor([[0.0, 0.0, 9.81]]), gyro=torch.zeros(1, 3))
+    backend.update_sensor("imu", imu)
+    backend.update_sensor(
+        "gps", LocalPositionMeasurement(position=torch.tensor([[1.0, 2.0, 1.5]]))
+    )
+    px4.send(_px4_actuator_bytes([0.5, 0.5, 0.5, 0.5]))
+    backend.actuation()
+    assert "HIL_GPS" in {m.get_type() for m in px4.recv()}  # fresh fix -> sent
+
+    backend.update_sensor("imu", imu)  # IMU fresh, but NO new GPS this step
+    px4.send(_px4_actuator_bytes([0.5, 0.5, 0.5, 0.5]))
+    backend.actuation()
+    assert "HIL_GPS" not in {m.get_type() for m in px4.recv()}  # consumed -> not resent
 
 
 def test_backend_requires_state_and_imu():

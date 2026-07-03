@@ -15,7 +15,7 @@ from pymavlink import mavutil
 import torch
 
 from isaacflight.mavlink import px4_commands
-from isaacflight.mavlink.command_link import Px4CommandLink
+from isaacflight.mavlink.command_link import PARAM_REAL32, Px4CommandLink
 from isaacflight.mavlink.setpoints import PositionTarget
 from isaacflight.mavlink.transport import loopback_pair
 
@@ -124,6 +124,16 @@ def test_set_param_sends_a_param_set():
     assert pid.rstrip("\x00") == "UXRCE_DDS_SYNCT"
     assert ps.param_value == pytest.approx(0.0)
     assert ps.param_type == _M.MAV_PARAM_TYPE_INT32
+
+
+def test_set_param_honors_the_given_type_for_float_params():
+    """A FLOAT param (COM_DISARM_LAND) goes out as REAL32, not the INT32 default."""
+    link, px4 = _link_and_px4()
+    link.set_param("COM_DISARM_LAND", 0.0, param_type=PARAM_REAL32)
+    ps = {m.get_type(): m for m in px4.recv()}["PARAM_SET"]
+    assert ps.param_type == PARAM_REAL32  # else PX4 rejects the type-mismatched set
+    pid = ps.param_id if isinstance(ps.param_id, str) else ps.param_id.decode()
+    assert pid.rstrip("\x00") == "COM_DISARM_LAND"
 
 
 def test_send_setpoint_streams_a_position_target_to_px4():

@@ -81,7 +81,7 @@ try:
                 if n_actuator >= 50:
                     break
     ok = got_hb and n_actuator > 0
-    lines.append(f"actuator messages received={n_actuator} armed={session.armed}")
+    lines.append(f"actuator messages received={n_actuator}")
     lines.append(f"last controls[:4]={last}")
     lines.append(f"[{'OK' if ok else 'FAIL'}] lockstep round-trip established={ok}")
 except Exception as e:

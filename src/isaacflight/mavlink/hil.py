@@ -162,6 +162,6 @@ class HilCodec:
         return self._mav.parse_buffer(data) or []
 
     @staticmethod
-    def actuator_controls(msg) -> tuple[list[float], int]:
-        """From a `HIL_ACTUATOR_CONTROLS` msg -> (normalized controls, mode flags)."""
-        return list(msg.controls), int(msg.mode)
+    def actuator_controls(msg) -> list[float]:
+        """From a `HIL_ACTUATOR_CONTROLS` msg -> the normalized motor outputs."""
+        return list(msg.controls)
