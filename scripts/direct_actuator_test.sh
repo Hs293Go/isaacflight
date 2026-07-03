@@ -40,7 +40,7 @@ TOL="${TOL:-0.75}"         # PASS tolerance around the setpoint [m]
 # hover_thrust as a string that silently fails to override the double param). x500 vs iris
 # arm geometry + KM are ~identical, so the allocator + inner loops carry over unchanged.
 ROS_SETUP="${ROS_SETUP:-source /opt/ros/humble/setup.bash && source $HOME/lidar_ws/install/setup.bash}"
-PARAMS="${PARAMS:-$IF_DIR/scripts/apl20_iris.yaml}"   # apl20's tune; keep it with apl20
+PARAMS="${PARAMS:-$HOME/lidar_ws/src/apl20/apl20_ros/config/iris.yaml}"  # apl20's iris tune
 CONTROLLER_CMD="${CONTROLLER_CMD:-ros2 run apl20_ros autopilot_node --ros-args --params-file '$PARAMS'}"
 CONTROLLER_PAT="${CONTROLLER_PAT:-autopilot_node}"    # process name to reap in teardown
 SETPOINT_CMD="${SETPOINT_CMD:-ros2 topic pub -r 50 /autopilot/setpoint_position/local geometry_msgs/msg/PoseStamped '{header: {frame_id: map}, pose: {position: {z: $ALT}, orientation: {w: 1.0}}}'}"
