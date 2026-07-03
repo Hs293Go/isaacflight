@@ -5,8 +5,7 @@ The end-to-end SITL check: boots the shared rig (`_sitl`), launches PX4, and run
 genuine `Imu`/`LocalPosition` -> HIL sensors. The loop arms + `NAV_TAKEOFF`s to `--alt`;
 PX4 owns the trajectory. EXIT-HONEST (0 = climbed > 0.6 m, 1 = FAIL), so the `sitl`-tier
 `tests/integration/test_sitl.py` can gate on it. Programmatic offboard is the
-`sitl_waypoint_nav` / `sitl_rate_control` examples; the public-API intro is
-`getting-started/sitl/`.
+`sitl_offboard` example; the public-API intro is `getting-started/sitl/`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab --group sitl \
         python scripts/sitl_hover.py --headless

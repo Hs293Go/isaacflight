@@ -18,8 +18,8 @@ Classical control (no RL):
                             ESTIMATE (not truth); event-driven region-of-attraction.
 
 SITL -- PX4-over-MAVLink flies the Isaac drone (needs `--group sitl`; evolving):
-  - sitl_waypoint_nav  [demo]   OFFBOARD position control -- we own the trajectory
-  - sitl_rate_control  [demo]   OFFBOARD body-rate + thrust (the racing/policy path)
+  - sitl_offboard      [demo]   OFFBOARD -- WE own the setpoints; --mode position
+                                (hover / --square route) or rate (body-rate policy seam)
   (sitl_launch + _sitl provide the shared PX4/MAVLink rig for the above. The live SITL
    checks are scripts/ + `tests/integration/test_sitl.py` (the sitl tier): `sitl_hover`
    = full AUTO.TAKEOFF flight, `sitl_smoke` = wire round-trip (no Isaac). The public-API
