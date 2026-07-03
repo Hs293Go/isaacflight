@@ -103,10 +103,11 @@ class HoverTask(Task):
         _ = env_ids
 
 
-# Default placeholder loop (ENU): a 4-gate diamond ahead of the (0,0,1.5) spawn, so the
-# craft starts behind gate 0 and flies the loop. Geometry is a SCAFFOLD stand-in (like
-# IDR's square placeholder that train.py overrides with figure8.yaml); the *rules* below
-# port isaacrace.course.RaceCourse. yaw is the ENU gate-facing heading (about +z).
+# The canonical race course (ENU): a 4-gate diamond ahead of the (0,0,1.5) spawn, so
+# the craft starts behind gate 0 and flies the loop. These gates are FROZEN -- the
+# blessed race policy, race_demo, and the integration regression all use exactly this
+# geometry; the *rules* below port isaacrace.course.RaceCourse. yaw is the ENU
+# gate-facing heading (about +z).
 _DEFAULT_GATE_POS = ((2.0, 0.0, 1.5), (4.0, 2.0, 1.5), (2.0, 4.0, 1.5), (0.0, 2.0, 1.5))
 _DEFAULT_GATE_YAW = (0.0, 1.5707963, 3.1415927, -1.5707963)  # +x, +y, -x, -y
 
@@ -179,7 +180,7 @@ class RaceTask(Task):
             bound_z: ceiling for out-of-bounds [m] (floor is z < 0).
             collide_crash: if True, crossing the gate's (infinite) plane OUTSIDE the
                 window is a fatal collision (IDR's strict semantics). Default False for
-                the scaffold: that plane is an infinite "wall" the policy learns to
+                this course: that plane is an infinite "wall" the policy learns to
                 avoid, so it never attempts a gate -- off-window crossings are no-ops
                 here and the progress reward pulls the craft through the window instead.
             dist_back: spawn distance behind the target gate along -normal [m] (IDR).

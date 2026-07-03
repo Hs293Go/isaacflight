@@ -13,6 +13,7 @@ that truncated without crashing), and mean episode length -- the exact triple ID
 """
 
 import argparse
+import os
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
@@ -32,7 +33,7 @@ from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa:
 from isaacflight.examples._config import load_run_cfg, log_dir_for  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 
-_OUT = "/tmp/isaacflight_play.txt"  # noqa: S108  (pollable verdict mirror)
+_OUT = "/tmp/isaacflight_eval_survival.txt"  # noqa: S108  (pollable verdict mirror)
 
 
 def _latest_ckpt(log_dir: Path) -> Path:
@@ -103,4 +104,4 @@ except Exception as e:
 
 print("\n".join(lines), flush=True)
 Path(_OUT).write_text("\n".join(lines) + "\n", encoding="utf-8")
-sim_app.close()
+os._exit(1 if any("[FAIL]" in ln for ln in lines) else 0)  # 1 on crash, skip hang

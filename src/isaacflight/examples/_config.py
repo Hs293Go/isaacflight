@@ -47,6 +47,7 @@ class AgentCfg:
     save_interval: int = 50
     learning_rate: float = 3.0e-4
     gamma: float = 0.999
+    obs_normalization: bool = False  # rsl_rl running-mean obs norm (actor+critic)
 
 
 @dataclass

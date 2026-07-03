@@ -68,8 +68,8 @@ def make_agent_cfg(cfg: DictConfig, *, device: str) -> RslRlOnPolicyRunnerCfg:
         obs_groups={"policy": ["policy"], "critic": ["policy"]},
         policy=RslRlPpoActorCriticCfg(
             init_noise_std=1.0,
-            actor_obs_normalization=False,
-            critic_obs_normalization=False,
+            actor_obs_normalization=a.obs_normalization,
+            critic_obs_normalization=a.obs_normalization,
             actor_hidden_dims=[128, 128],
             critic_hidden_dims=[128, 128],
             activation="elu",
