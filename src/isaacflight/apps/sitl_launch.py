@@ -43,6 +43,9 @@ def main() -> int:
     parser.add_argument(
         "--no_params", action="store_true", help="skip auto-set of PX4 params"
     )
+    parser.add_argument(
+        "--px4_terminal", action="store_true", help="run PX4 in a new terminal window"
+    )
     parser.add_argument("--px4_log", default="/tmp/px4_sitl_launch.log")  # noqa: S108
     parser.add_argument("--agent_log", default="/tmp/xrce_agent.log")  # noqa: S108
     AppLauncher.add_app_launcher_args(parser)
@@ -84,7 +87,7 @@ def main() -> int:
             f"booted: iris mass={rig.mass:.3f} kg, "
             f"per-rotor max_thrust={rig.max_thrust:.3f} N (TWR 2)"
         )
-        px4.launch(log_path=args.px4_log)
+        px4.launch(log_path=args.px4_log, terminal=args.px4_terminal)
         if agent is not None:
             agent.launch(log_path=args.agent_log)
             log(f"MicroXRCEAgent up on udp:{args.agent_port}")

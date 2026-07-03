@@ -12,12 +12,34 @@ from __future__ import annotations
 import contextlib
 import os
 from pathlib import Path
+import shutil
 import subprocess  # noqa: S404
 import tempfile
 
 DEFAULT_PX4_DIR = (
     Path(os.getenv("PX4_DIR", "~/src/PX4-Autopilot")).expanduser().resolve()
 )
+
+# Opinionated terminal emulators (preference order) and the flag that runs a command.
+# `x-terminal-emulator` is Debian's configurable default; most take `-e <cmd...>`,
+# gnome-terminal takes `-- <cmd...>`, and kitty runs the command directly.
+_TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("x-terminal-emulator", ("-e",)),
+    ("gnome-terminal", ("--",)),
+    ("konsole", ("-e",)),
+    ("xterm", ("-e",)),
+    ("alacritty", ("-e",)),
+    ("kitty", ()),
+)
+
+
+def _terminal_prefix() -> list[str] | None:
+    """The argv prefix of the first terminal emulator on PATH, or None if none found."""
+    for binary, flags in _TERMINALS:
+        found = shutil.which(binary)
+        if found is not None:
+            return [found, *flags]
+    return None
 
 
 class Px4Process:
@@ -78,17 +100,43 @@ class Px4Process:
         """Whether the subprocess is alive."""
         return self._proc is not None and self._proc.poll() is None
 
-    def launch(self, log_path: str | os.PathLike | None = None) -> None:
+    def launch(
+        self, log_path: str | os.PathLike | None = None, *, terminal: bool = False
+    ) -> None:
         """Start PX4 in the background (idempotent); raises if the binary is missing.
 
         PX4's stdout/stderr go to `log_path` (or are discarded) -- NEVER inherited: an
         orphaned PX4 holding the parent's stdout pipe stalls the caller's capture.
+
+        With `terminal=True`, PX4 runs in a new terminal window (so its console + `pxh>`
+        shell are visible) via the first emulator on PATH (see `_TERMINALS`); if none is
+        found it warns and falls back to the windowless launch above.
         """
         if self.running:
             return
         if not self.binary.exists():
             raise FileNotFoundError(f"PX4 SITL binary not built: {self.binary}")
         self._root_fs = tempfile.TemporaryDirectory()
+        if terminal:
+            prefix = _terminal_prefix()
+            if prefix is not None:
+                # PX4's output shows in the terminal window; the launcher's own stdio is
+                # discarded (never inherited -> no orphaned-pipe stall).
+                self._proc = subprocess.Popen(  # noqa: S603 (fixed argv, no shell)
+                    [*prefix, *self.command()],
+                    cwd=self._root_fs.name,
+                    env=self.environ(),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
+                )
+                return
+            names = ", ".join(binary for binary, _ in _TERMINALS)
+            print(
+                f"[px4] no terminal emulator found (tried {names}) -- "
+                "running PX4 without a window",
+                flush=True,
+            )
         # the handle must outlive this call (it is the subprocess stdout) -> on self
         self._log = (
             Path(log_path).open("w", encoding="utf-8")  # noqa: SIM115

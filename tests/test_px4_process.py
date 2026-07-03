@@ -10,6 +10,7 @@ import os
 
 import pytest
 
+from isaacflight.mavlink import px4_process
 from isaacflight.mavlink.px4_process import Px4Process
 
 
@@ -36,3 +37,17 @@ def test_launch_raises_if_binary_missing():
     with pytest.raises(FileNotFoundError):
         proc.launch()
     assert not proc.running
+
+
+def test_terminal_prefix_picks_first_available(monkeypatch):
+    """_terminal_prefix returns the first terminal on PATH with its run-command flag."""
+    monkeypatch.setattr(
+        "shutil.which", lambda b: "/usr/bin/xterm" if b == "xterm" else None
+    )
+    assert px4_process._terminal_prefix() == ["/usr/bin/xterm", "-e"]
+
+
+def test_terminal_prefix_none_when_no_terminal(monkeypatch):
+    """No terminal emulator on PATH -> None (caller warns, runs PX4 windowless)."""
+    monkeypatch.setattr("shutil.which", lambda _b: None)
+    assert px4_process._terminal_prefix() is None
