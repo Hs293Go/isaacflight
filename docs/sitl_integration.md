@@ -107,8 +107,11 @@ the iris's own rotor-link geometry, and the override is gone.
 ```bash
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES \
     uv run --group isaaclab --group sitl \
-    python -m isaacflight.examples.sitl_hover --headless
+    python scripts/sitl_hover.py --headless
 ```
+
+That in-tree smoke doubles as the `sitl`-tier integration test (`pytest -m sitl`); for a
+public-API walkthrough of the same AUTO.TAKEOFF, see `getting-started/sitl/`.
 
 **Prerequisites:**
 

@@ -1,17 +1,19 @@
-"""SITL hover: PX4 flies the Isaac drone to a hover via AUTO.TAKEOFF (mission mode).
+"""Full-stack SITL smoke: PX4 flies the Isaac drone to a hover via AUTO.TAKEOFF.
 
-The capstone of the SITL track. Boots the shared rig (`_sitl`), launches PX4, and runs
-`Px4LockstepRunner`: PX4's actuator commands drive PhysX and the motion feeds back as
-genuine `Imu`/`LocalPosition` -> HIL sensors (PX4 expects this, unlike `sitl_smoke`).
-The loop arms + `NAV_TAKEOFF`s to `--alt`; PX4 owns the trajectory. The verdict checks
-the TRUE position climbs. Programmatic offboard is `sitl_waypoint_nav` (position) and
-`sitl_rate_control` (body-rate); see `docs/OFFBOARD.md`.
+The end-to-end SITL check: boots the shared rig (`_sitl`), launches PX4, and runs
+`Px4LockstepRunner` so PX4's actuator commands drive PhysX and the motion feeds back as
+genuine `Imu`/`LocalPosition` -> HIL sensors. The loop arms + `NAV_TAKEOFF`s to `--alt`;
+PX4 owns the trajectory. EXIT-HONEST (0 = climbed > 0.6 m, 1 = FAIL), so the `sitl`-tier
+`tests/integration/test_sitl.py` can gate on it. Programmatic offboard is the
+`sitl_waypoint_nav` / `sitl_rate_control` examples; the public-API intro is
+`getting-started/sitl/`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab --group sitl \
-        python -m isaacflight.examples.sitl_hover --headless
+        python scripts/sitl_hover.py --headless
 """
 
 import argparse
+import os
 
 from isaaclab.app import AppLauncher
 
@@ -34,7 +36,7 @@ app_launcher = AppLauncher(args)
 sim_app = app_launcher.app
 
 from isaacflight import conversions  # noqa: E402
-from isaacflight.examples import _sitl  # noqa: E402
+from isaacflight.examples import _sitl  # noqa: E402, PLC2701
 from isaacflight.mavlink import px4_commands  # noqa: E402
 from isaacflight.mavlink.command_link import Px4CommandLink  # noqa: E402
 from isaacflight.mavlink.lockstep import LockstepTimeoutError  # noqa: E402
@@ -48,6 +50,7 @@ sim = _sitl.make_sim(args.device)
 px4 = Px4Process(args.px4_dir, model="none_iris")
 transport = None
 cmd_transport = None
+ok = False  # verdict; a crash before the OK/FAIL line leaves this False
 try:
     rig = _sitl.build_iris_rig(sim, device=args.device, usd=args.usd)
     transport = rig.transport
@@ -143,4 +146,4 @@ finally:
         cmd_transport.close()
 
 print("\n".join(log.lines), flush=True)
-sim_app.close()
+os._exit(0 if ok else 1)  # exit code = verdict; skip Isaac's hanging close()

@@ -1,21 +1,20 @@
-"""Live PX4 SITL wire smoke: does the lockstep round-trip establish against real PX4?
+"""PX4 SITL wire smoke: does the lockstep round-trip establish? (no Isaac, no GPU).
 
-Unlike the other examples this boots NO Isaac -- it's the pure-MAVLink SITL stack
-(`isaacflight.mavlink`) talking to a real PX4 (`~/src/PX4-Autopilot`), with synthetic
-hover sensors standing in for the vehicle. It launches PX4 (model `none_iris` = external
-MAVLink simulator), listens on tcpin:4560 (PX4 dials in), feeds HIL_SENSOR/HIL_GPS, and
-checks we receive HIL_ACTUATOR_CONTROLS back -- verifying the codec + transport + the
-lockstep FSM + the process launcher against real PX4, without the Isaac+vehicle layer.
+The pure-MAVLink SITL stack (`isaacflight.mavlink`) vs a real PX4
+(`~/src/PX4-Autopilot`), with synthetic hover sensors for the vehicle. Launches PX4
+(model `none_iris`), listens on tcpin:4560 (PX4 dials in), feeds HIL_SENSOR/HIL_GPS,
+and checks HIL_ACTUATOR_CONTROLS comes back -- exercising the codec + transport +
+lockstep FSM + process launcher against real PX4, no Isaac / vehicle layer.
 
-VALIDATED: with the lockstep warmup fix it reaches `[OK] lockstep round-trip
-established` (heartbeat + actuator stream). The craft is disarmed (controls 0) -- full
-arm/takeoff flight + the Isaac-vehicle integration (Px4LockstepRunner) come next.
+EXIT-HONEST (0 = round-trip established, 1 = FAIL), so the `sitl`-tier
+`tests/integration/test_sitl.py` gates on it.
 
-    env -u PYTHONPATH uv run --group sitl python -m isaacflight.examples.sitl_smoke
+    env -u PYTHONPATH uv run --group sitl python scripts/sitl_smoke.py
 """
 
 import argparse
 import pathlib
+import sys
 import time
 import traceback
 
@@ -51,6 +50,7 @@ if transport is None:
 session = LockstepSession(codec, transport, timeout=3.0)
 px4 = Px4Process(args.px4_dir, model=args.model)
 lines = []
+ok = False  # verdict; a crash before the OK/FAIL line leaves this False
 try:
     px4.launch()
     lines.append(f"px4 launched: running={px4.running} model={args.model}")
@@ -93,3 +93,4 @@ finally:
 print("\n".join(lines), flush=True)
 with pathlib.Path(args.out).open("w", encoding="utf-8") as f:
     f.write("\n".join(lines) + "\n")
+sys.exit(0 if ok else 1)  # exit code = verdict

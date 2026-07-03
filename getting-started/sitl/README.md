@@ -63,5 +63,6 @@ whole env. The SITL stack has **no equivalent one-call rig**: `fly_hover.py` ass
 HIL rig from the public pieces by hand (spawn the USD, add a ground collider, wire sensors +
 backend + runner). That is the honest state today, and a good candidate for a future
 `isaacflight.sitl` helper to encapsulate — exactly the kind of gap a public-API-only consumer is
-meant to surface. The in-tree `isaacflight.examples.sitl_hover` is the maintained version (it
-adds cosmetic prop-spin + body drag on top of this minimal rig).
+meant to surface. The in-tree `scripts/sitl_hover.py` is the maintained full-stack flight (it
+adds cosmetic prop-spin + body drag on this minimal rig) and doubles as the `sitl`-tier
+integration test; this is the minimal public-API intro.
