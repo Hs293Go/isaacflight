@@ -10,7 +10,8 @@ from isaacflight.examples._config import load_run_cfg, log_dir_for
 def test_defaults():
     """No overrides -> the structured RunCfg defaults."""
     cfg = load_run_cfg([])
-    assert cfg.run_name == "hover"
+    assert cfg.run_name == "race"
+    assert cfg.task == "race"
     assert cfg.env.num_envs == 4096
     assert cfg.agent.max_iterations == 200
     assert cfg.agent.gamma == pytest.approx(0.999)

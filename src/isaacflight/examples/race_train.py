@@ -8,14 +8,14 @@ for rsl_rl, trained by `OnPolicyRunner`.
 
 Config: launcher flags (`--headless`, `--device`) are argparse; everything else is a
 dotted `key=value` override over `_config.RunCfg` (see that module). Checkpoints land in
-`train_out/<run_name>/`; `play.py` rolls the latest out. The verdict is mirrored to a
-result file before `sim_app.close()` (which can hang), so completion is pollable.
+`train_out/<run_name>/`; `race_play.py` rolls the latest out. The verdict is mirrored
+to a result file before `sim_app.close()` (which can hang), so completion is pollable.
 
 Run headless + unbuffered (`python -u`) -- Isaac's hard exit discards buffered stdout,
 so without `-u` the per-iteration training logs look like a hang:
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -u -m isaacflight.examples.train env.num_envs=4096 --headless
+        python -u -m isaacflight.examples.race_train env.num_envs=4096 --headless
 """
 
 import argparse
@@ -37,7 +37,7 @@ from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa:
 from isaacflight.examples._config import load_run_cfg, log_dir_for  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 
-_OUT = "/tmp/isaacflight_train.txt"  # noqa: S108  (pollable verdict mirror)
+_OUT = "/tmp/isaacflight_race_train.txt"  # noqa: S108  (pollable verdict mirror)
 
 lines = []
 try:

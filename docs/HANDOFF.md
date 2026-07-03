@@ -16,7 +16,7 @@ A torch-native, Isaac-Lab-first framework kernel that **boots and flies**:
   a `DirectRLEnv`; task-pluggable via `cfg.task` = "hover" | "race", same loop).
 - **Examples**: `classical_nav` (PD geometric controller flying one racer — **verified live**:
   climbs to hover, holds, tracks a lateral setpoint step), `smoke` (vehicle bridge),
-  `smoke_runner` (the RL env construct+step on `cuda:0`), and `train`/`play` — **real RL
+  `smoke_runner` (the RL env construct+step on `cuda:0`), and `race_train`/`race_play` — **real RL
   training**: rsl_rl PPO over `LabVectorizedEnv`, configured via OmegaConf (`_config.py`
   `RunCfg` + `_builders.py`; dotted `key=value` CLI overrides).
 - **Tests**: 38 pass (`test_kernel` incl. the Isaac-free import boundary + Hover/Race task
@@ -26,15 +26,15 @@ A torch-native, Isaac-Lab-first framework kernel that **boots and flies**:
 Verified live (headless boots): vehicle bridge (hover holds vs zero-thrust falls, NED frames
 correct), 16-env runner (finite obs/reward, hover beats random), the PD hover
 (`held=True, tracked=True`, ~0.045 m steady height overshoot, blue IDR-style scene),
-**PPO hover CONVERGES** (4096-env × 200-iter, shaped reward: `play` → `held=True`,
+**PPO hover CONVERGES** (4096-env × 200-iter, shaped reward: `race_play` → `held=True`,
 mean_dist 0.335 m / z_err 0.162 m incl. the spawn transient), and **PPO racing TRAINS**
-(`task=race`, 4096 × 150: reward +23, episode length pinned at the cap, `play` →
+(`task=race`, 4096 × 150: reward +23, episode length pinned at the cap, `race_play` →
 `peak_gates=3/4`, `mean_gates=1.68` — see next-steps #1 for the IDR-matching fixes).
 
 **The hover reward bug (resolved — the key finding).** The first `-dist - 0.1*spin` reward
 never converged: being all-negative, plus crash-termination that doesn't bootstrap
 (`is_finite_horizon=False`), made *dying optimal* — PPO learned to crash on spawn (mean
-episode length **collapsed 227 → 52 steps**, "reward" rose only by ending sooner; `play`'s
+episode length **collapsed 227 → 52 steps**, "reward" rose only by ending sooner; `race_play`'s
 0.57 m was the respawn distribution, not a hover). This is why racing (positive progress
 reward) trains and naive hover doesn't — sign of survival, not task difficulty. Fix =
 standard Isaac Lab quadcopter recipe in `HoverTask.reward`: positive proximity bonus
@@ -95,7 +95,7 @@ pinned at the 800 cap and reward went strongly positive (+1175 at it 199).
      not the old identity-attitude/at-rest spawn. SYNERGISTIC with the obs: a heading-
      invariant approach can only be learned from varied-heading starts.
    - **✅ RETRAINED + VALIDATED (4096×300, run_name=race_gf).** The lever works, with
-     nuance. Training reward +23 → ~110-118 (~5x); `play` on model_250 (peak) →
+     nuance. Training reward +23 → ~110-118 (~5x); `race_play` on model_250 (peak) →
      peak_gates=6 (1.5 laps of the 4-gate diamond, up from 3-4), mean_gates 1.68 → 2.25;
      model_299 → peak 5 / mean 2.06. Caveats, in priority order:
      (a) **Eval spawn is now HARDER** (the new ±π-yaw / velocity DR) than the baseline's
@@ -177,7 +177,7 @@ pinned at the 800 cap and reward went strongly positive (+1175 at it 199).
      (h) **Head-to-head: IF racing == IDR (robustness PARITY).** Trained IF on IDR's EXACT
          51-gate recipe -- task=idr (figure8 + 20-d build_obs), env.effectiveness=true (IDR's
          classical plant), gate_bonus 10, rate_penalty 5e-4, 12s episodes, 4096x800 -- and
-         evaluated with IDR's eval_compare protocol (examples/eval_survival.py: 256 spawns,
+         evaluated with IDR's eval_compare protocol (examples/race_eval.py: 256 spawns,
          gates frozen at first crash, survival = truncated-not-crashed): **mean_gates 52.99 /
          survival 96.5% / ep_len 1160** vs IDR native **51.0 / 97% / 1165**. Parity within
          unseeded-spawn noise (IF edges gates). The earlier sim2sim "5.27 gap" was eval

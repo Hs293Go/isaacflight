@@ -1,16 +1,17 @@
 """Roll out a trained hover policy and report whether it actually holds the target.
 
-The verification counterpart to `examples/train.py`: loads the latest rsl_rl checkpoint,
-runs the deterministic inference policy on a fresh batch of envs, and reports the mean
+The verification counterpart to `examples/race_train.py`: loads the latest rsl_rl
+checkpoint, runs the deterministic inference policy on a fresh batch of envs, and
+reports the mean
 distance / z-error to the target over the rollout. Mean over ALL envs and ALL steps
 (incl. the spawn transient) -- not a cherry-picked best rollout. Pairs with
 `classical_nav.py`'s held verdict, but for the learned policy instead of the PD backend.
 
-Config matches `train.py`: launcher flags are argparse, everything else is a dotted
+Config matches `race_train.py`: launcher flags are argparse, everything else is a dotted
 `key=value` override over `_config.RunCfg`. Point it at a run with `run_name=...`:
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -u -m isaacflight.examples.play run_name=hover_shaped --headless
+        python -u -m isaacflight.examples.race_play run_name=hover_shaped --headless
 """
 
 import argparse
@@ -33,7 +34,7 @@ from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa:
 from isaacflight.examples._config import load_run_cfg, log_dir_for  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 
-_OUT = "/tmp/isaacflight_play.txt"  # noqa: S108  (pollable verdict mirror)
+_OUT = "/tmp/isaacflight_race_play.txt"  # noqa: S108  (pollable verdict mirror)
 
 
 def _latest_ckpt(log_dir: Path) -> Path:

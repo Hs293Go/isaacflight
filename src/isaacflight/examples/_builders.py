@@ -1,7 +1,7 @@
 """Post-boot builders: structured `RunCfg` -> Isaac Lab env cfg + rsl_rl agent cfg.
 
 Imports `isaaclab` / `isaaclab_rl`, so import only AFTER the AppLauncher boot (with the
-rest of the example heavy imports). Shared by `train.py` and `play.py` so the
+rest of the example heavy imports). Shared by `race_train.py` and `race_play.py` so the
 RunCfg -> concrete-cfg mapping lives in ONE place and the policy can't drift
 between training and rollout.
 

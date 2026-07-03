@@ -128,15 +128,15 @@ Isaac can hang on shutdown).
 ```bash
 # TRAIN — rsl_rl PPO; checkpoints land in train_out/<run_name>/model_<iter>.pt
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-    python -u -m isaacflight.examples.train env.num_envs=4096 run_name=hover_shaped --headless
+    python -u -m isaacflight.examples.race_train env.num_envs=4096 run_name=hover_shaped --headless
 
 # PLAY — load the latest checkpoint, deterministic rollout, report mean dist / z-error
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-    python -u -m isaacflight.examples.play run_name=hover_shaped --headless
+    python -u -m isaacflight.examples.race_play run_name=hover_shaped --headless
 
 # EVAL SURVIVAL — IDR eval_compare protocol: mean gates, survival %, mean episode length
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-    python -u -m isaacflight.examples.eval_survival task=race run_name=race_run \
+    python -u -m isaacflight.examples.race_eval task=race run_name=race_run \
     play.num_envs=256 --headless
 ```
 
@@ -149,13 +149,13 @@ policy can't drift between train and rollout.
 ## The train → play → eval flow
 
 ```python
-# TRAIN (examples/train.py)
+# TRAIN (examples/race_train.py)
 env    = RslRlVecEnvWrapper(LabVectorizedEnv(env_cfg))   # DirectRLEnv → rsl_rl VecEnv
 runner = OnPolicyRunner(env, agent_cfg, log_dir=log_dir, device=dev)
 runner.learn(num_learning_iterations=cfg.agent.max_iterations, init_at_random_ep_len=True)
 # → saves train_out/<run_name>/model_<last>.pt
 
-# PLAY / EVAL (examples/play.py, eval_survival.py) — same builders, no writer
+# PLAY / EVAL (examples/race_play.py, race_eval.py) — same builders, no writer
 runner.load(latest_ckpt, load_optimizer=False)
 policy = runner.get_inference_policy(device=dev)
 obs = env.get_observations()
@@ -163,7 +163,7 @@ for _ in range(cfg.play.steps):
     with torch.inference_mode():
         actions = policy(obs)
     obs, rew, dones, extras = env.step(actions)   # race: extras["gates_passed"]
-# verdict → /tmp/isaacflight_play.txt
+# verdict → /tmp/isaacflight_race_play.txt
 ```
 
 ## Where to go next

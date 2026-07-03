@@ -5,8 +5,8 @@ ONE place for the run defaults, overridable on the CLI with dotted `key=value` p
 `--device`, ...) stay as argparse for AppLauncher; everything else is a dotted override
 merged over these defaults:
 
-    python -m isaacflight.examples.train env.num_envs=8192 agent.max_iterations=400
-    python -m isaacflight.examples.play  run_name=hover_shaped play.steps=600
+    python -m isaacflight.examples.race_train env.num_envs=8192 agent.max_iterations=400
+    python -m isaacflight.examples.race_play  run_name=hover_shaped play.steps=600
 
 The schema is in struct mode, so a typo'd key (`agent.max_iters=...`) RAISES rather than
 silently doing nothing. torch-free and isaaclab-free: safe to import any time (and to
@@ -52,7 +52,7 @@ class AgentCfg:
 
 @dataclass
 class PlayCfg:
-    """Rollout/eval knobs for `play.py`."""
+    """Rollout/eval knobs for `race_play.py`."""
 
     num_envs: int = 64
     steps: int = 400
@@ -65,8 +65,8 @@ class PlayCfg:
 class RunCfg:
     """Top-level run config: shared identity + the env/agent/play groups."""
 
-    task: str = "hover"  # kernel Task to host: "hover" | "race"
-    run_name: str = "hover"
+    task: str = "race"  # kernel Task to host: "race" | "hover"
+    run_name: str = "race"
     log_root: str | None = None  # None -> <repo>/train_out
     env: EnvCfg = field(default_factory=EnvCfg)
     agent: AgentCfg = field(default_factory=AgentCfg)

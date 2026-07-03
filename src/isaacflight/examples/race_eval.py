@@ -5,10 +5,10 @@ FIRST outcome -- a crash (termination) captures gates-until-crash, reaching the 
 (truncation) captures full-episode gates. Reports mean gates, survival rate (fraction
 that truncated without crashing), and mean episode length -- the exact triple IDR's
 `isaacracelab.eval_compare` reports, so the numbers compare directly (e.g. its 51 gates
-97% survival GPU racer). Loading mirrors `play.py`.
+97% survival GPU racer). Loading mirrors `race_play.py`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
-        isaacflight.examples.eval_survival task=race run_name=race_gf \
+        isaacflight.examples.race_eval task=race run_name=race_gf \
         play.num_envs=256 env.episode_length_s=12 --headless
 """
 
@@ -33,7 +33,7 @@ from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa:
 from isaacflight.examples._config import load_run_cfg, log_dir_for  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 
-_OUT = "/tmp/isaacflight_eval_survival.txt"  # noqa: S108  (pollable verdict mirror)
+_OUT = "/tmp/isaacflight_race_eval.txt"  # noqa: S108  (pollable verdict mirror)
 
 
 def _latest_ckpt(log_dir: Path) -> Path:

@@ -4,7 +4,8 @@ Downstream-consumer counterpart to `train_hover.py`, public API only: loads the 
 rsl_rl checkpoint, runs the deterministic inference policy on a fresh batch of hover
 envs, and reports the mean distance to the target over the whole rollout (all envs, all
 steps -- including the spawn transient, so it is not a cherry-picked best rollout).
-Mirrors the logic of `isaacflight.examples.play` without importing its private helpers.
+Mirrors the logic of `isaacflight.examples.race_play` without importing its private
+helpers.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
         python -u play_hover.py --headless

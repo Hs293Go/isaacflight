@@ -32,7 +32,7 @@ def test_blessed_policy_still_races():
         [
             sys.executable,
             "-m",
-            "isaacflight.examples.eval_survival",
+            "isaacflight.examples.race_eval",
             "task=race",
             "agent.obs_normalization=true",
             f"play.checkpoint={_BLESSED}",
