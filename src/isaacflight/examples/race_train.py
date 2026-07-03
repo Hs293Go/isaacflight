@@ -8,7 +8,7 @@ for rsl_rl, trained by `OnPolicyRunner`.
 
 Config: launcher flags (`--headless`, `--device`) are argparse; everything else is a
 dotted `key=value` override over `_config.RunCfg` (see that module). Checkpoints land in
-`train_out/<run_name>/`; `race_play.py` rolls the latest out. The verdict is mirrored
+`train_out/<run_name>/`; `race_eval.py` rolls the latest out. The verdict is mirrored
 to a result file before `sim_app.close()` (which can hang), so completion is pollable.
 
 Run headless + unbuffered (`python -u`) -- Isaac's hard exit discards buffered stdout,

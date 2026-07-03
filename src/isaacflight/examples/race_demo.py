@@ -1,6 +1,6 @@
 """Windowed GPU-parallel racing showcase: many drones fly the gate course at once.
 
-The *visual* counterpart to the headless `race_train`/`race_play`/`race_eval` racing
+The *visual* counterpart to the headless `race_train`/`race_eval` racing
 runs: it loads a trained race policy and flies a whole grid of parallel envs through
 the course
 in a rendered viewport, with the gate windows drawn in (the vectorized env carries the

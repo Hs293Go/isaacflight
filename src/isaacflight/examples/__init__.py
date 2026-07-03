@@ -5,13 +5,13 @@ Run any with `python -m isaacflight.examples.<name>` (prefix with
 `--group sitl`). Tags: [demo] = run it to WATCH; [report] = run it for a
 pass/fail or metric verdict. Start with the racing workflow below (the flagship).
 
-RL racing (rsl_rl PPO over LabVectorizedEnv; task=race by default) -- one workflow:
+RL racing (rsl_rl PPO over LabVectorizedEnv; task=race) -- train, eval, watch:
   - race_train  [report] train a racing policy (add agent.obs_normalization=true for
                          the blessed recipe); task=hover trains the minimal instance
-  - race_play   [report] roll out a checkpoint; peak/mean-gates (or held-hover) verdict
-  - race_eval   [report] IDR-protocol survival number (mean gates / survival %)
+  - race_eval   [report] roll out a checkpoint -> peak/mean gates + survival % (the
+                         headless reporter; IDR eval_compare protocol)
   - race_demo   [demo]   windowed GPU-parallel racing: many drones + gate frames
-  (the blessed policy needs agent.obs_normalization=true at play/eval/demo)
+  (the blessed policy needs agent.obs_normalization=true at eval/demo)
 
 Classical control (no RL):
   - classical_nav  [demo]   PD + ESKF flies a free-flyer through waypoints on the

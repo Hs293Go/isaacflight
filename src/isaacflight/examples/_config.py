@@ -6,7 +6,7 @@ ONE place for the run defaults, overridable on the CLI with dotted `key=value` p
 merged over these defaults:
 
     python -m isaacflight.examples.race_train env.num_envs=8192 agent.max_iterations=400
-    python -m isaacflight.examples.race_play  run_name=hover_shaped play.steps=600
+    python -m isaacflight.examples.race_eval  run_name=hover_shaped play.steps=600
 
 The schema is in struct mode, so a typo'd key (`agent.max_iters=...`) RAISES rather than
 silently doing nothing. torch-free and isaaclab-free: safe to import any time (and to
@@ -52,7 +52,7 @@ class AgentCfg:
 
 @dataclass
 class PlayCfg:
-    """Rollout/eval knobs for `race_play.py`."""
+    """Rollout/eval knobs for `race_eval.py`."""
 
     num_envs: int = 64
     steps: int = 400

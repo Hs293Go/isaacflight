@@ -42,7 +42,7 @@ class Task(ABC):
         """Per-env scalar diagnostics to surface in the env `extras` (default none).
 
         Default empty. A task returns batched (num_envs,) tensors here (e.g. racing's
-        `gates_passed`) so the runner can log them and `race_play` can report
+        `gates_passed`) so the runner can log them and `race_eval` can report
         them, without the env knowing the task's internals.
         """
         return {}

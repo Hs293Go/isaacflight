@@ -3,9 +3,9 @@
 Runs one episode horizon over N random spawns and, per env, freezes the gate count at
 FIRST outcome -- a crash (termination) captures gates-until-crash, reaching the horizon
 (truncation) captures full-episode gates. Reports mean gates, survival rate (fraction
-that truncated without crashing), and mean episode length -- the exact triple IDR's
-`isaacracelab.eval_compare` reports, so the numbers compare directly (e.g. its 51 gates
-97% survival GPU racer). Loading mirrors `race_play.py`.
+that truncated without crashing), mean episode length, and peak gates (best single env)
+-- the survival triple compares directly to IDR's `isaacracelab.eval_compare` (e.g. its
+51 gates / 97% survival GPU racer). The sole headless race reporter.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
         isaacflight.examples.race_eval task=race run_name=race_gf \
@@ -68,6 +68,7 @@ try:
     gates = torch.zeros(n, device=dev)
     steps = torch.full((n,), float(horizon), device=dev)
     survived = torch.zeros(n, dtype=torch.bool, device=dev)
+    peak = 0.0  # best single-env gates in the rollout (the quick-check metric)
 
     obs = env.get_observations()
     for t in range(horizon):
@@ -75,6 +76,7 @@ try:
             actions = policy(obs)
         obs, _rew, dones, extras = env.step(actions)
         gp = extras["gates_passed"].float()  # pre-reset gates at this step
+        peak = max(peak, float(gp.max()))
         time_out = extras.get("time_outs", torch.zeros_like(dones)).bool()
         dones_b = dones.bool()
         first = dones_b & ~recorded  # this env's first outcome
@@ -94,7 +96,7 @@ try:
         f"SURVIVAL EVAL (IDR eval_compare protocol): {n} spawns, horizon {horizon}",
         (
             f"mean_gates={mean_gates:.2f} survival={survival * 100:.1f}% "
-            f"mean_ep_len={mean_eplen:.0f}"
+            f"mean_ep_len={mean_eplen:.0f} peak_gates={peak:.0f}"
         ),
     ]
 except Exception as e:
