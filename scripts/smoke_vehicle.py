@@ -22,7 +22,7 @@ from isaaclab.app import AppLauncher
 # vendor its own free-flyer asset later. The racer is a 0-DOF articulation (props are
 # fixed-joint links), so it stands in as a pure rigid free-flyer.
 _RACER_USD = str(
-    Path(__file__).resolve().parents[4]
+    Path(__file__).resolve().parents[2]  # scripts/ -> isaacflight -> python-scripts
     / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
 )
 
