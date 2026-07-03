@@ -164,10 +164,10 @@ per PhysX tick.
 
 ## Sim2real: fly PX4 from an external controller
 
-The examples above command PX4 themselves. The **passive harness**
-(`examples/sitl_launch.py`) does the opposite — it runs the Isaac↔HIL↔PX4 plant loop and
-*nothing else*, so an **external** controller flies PX4. That same controller then flies real
-hardware unchanged: this is the sim2real seam.
+The examples above command PX4 themselves. The **passive rig** — the interactive
+`isaacflight-sitl-launch` command — does the opposite: it runs the Isaac↔HIL↔PX4 plant loop
+and *nothing else* (no verdict; it runs until you stop it), so an **external** controller
+flies PX4. That same controller then flies real hardware unchanged: this is the sim2real seam.
 
 ```mermaid
 flowchart LR
@@ -194,10 +194,11 @@ Because the plant is **source-agnostic**, either pilot works:
   PX4↔ROS2 bridge) for you.
 
 ```bash
-# passive plant + PX4 + the DDS Agent; then fly PX4 from your ROS2 node (or QGC)
+# passive plant + PX4 + the DDS Agent; then fly PX4 from your ROS2 node (or QGC).
+# Interactive: it runs until you Ctrl-C or close the Isaac window.
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES \
     uv run --group isaaclab --group sitl \
-    python -m isaacflight.examples.sitl_launch --headless --agent
+    isaacflight-sitl-launch --agent
 ```
 
 `scripts/direct_actuator_test.sh` drives the whole loop unattended (harness + a controller +

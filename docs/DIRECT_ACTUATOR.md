@@ -140,8 +140,9 @@ What that reference taught us (its hard-won fixes, adopted here):
   per-motor values). These live in the *external node*, not isaacflight.
 
 **Built:** `LockstepSession.poll`, `Px4Backend(realtime=)`, `build_iris_rig(realtime=)`,
-`Px4CommandLink.set_param`, `mavlink/xrce_agent.py` (`XrceAgent` launcher), and
-`examples/sitl_launch.py`. Loopback tests cover `poll` (non-blocking, never deadlocks) and
+`Px4CommandLink.set_param`, `mavlink/xrce_agent.py` (`XrceAgent` launcher), and the
+`isaacflight-sitl-launch` console command (`apps/sitl_launch.py`). Loopback tests cover
+`poll` (non-blocking, never deadlocks) and
 `set_param`. **Validated live (headless):** the harness boots Isaac + PX4 + MicroXRCEAgent,
 sets the params, and runs the real-time non-blocking HIL loop stably (no deadlock/timeout,
 `rtf ~0.85`), idling disarmed until an external controller flies it.
@@ -189,7 +190,7 @@ Manual equivalent, if you want the pieces by hand:
 param set UXRCE_DDS_SYNCT 0; param set COM_DISARM_LAND 0; param set COM_DISARM_PRFLT 0; param save
 
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab --group sitl \
-    python -m isaacflight.examples.sitl_launch --headless --agent   # then fly it from ROS2
+    isaacflight-sitl-launch --headless --agent   # then fly it from ROS2
 ```
 The `--rate` (P4) and offboard-position (P3) paths remain the MAVLink-native, in-process
 seams; this harness is the DDS/ROS sim2real seam. Swapping apl20's cascade for a trained

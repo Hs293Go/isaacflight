@@ -20,10 +20,11 @@ Classical control (no RL):
 SITL -- PX4-over-MAVLink flies the Isaac drone (needs `--group sitl`; evolving):
   - sitl_offboard      [demo]   OFFBOARD -- WE own the setpoints; --mode position
                                 (hover / --square route) or rate (body-rate policy seam)
-  (sitl_launch + _sitl provide the shared PX4/MAVLink rig for the above. The live SITL
-   checks are scripts/ + `tests/integration/test_sitl.py` (the sitl tier): `sitl_hover`
-   = full AUTO.TAKEOFF flight, `sitl_smoke` = wire round-trip (no Isaac). The public-API
-   intro is `getting-started/sitl/`.)
+  (_sitl provides the shared PX4/MAVLink rig. The interactive passive rig moved to a
+   console command -- `isaacflight-sitl-launch` (isaacflight.apps). The live checks are
+   scripts/ + `tests/integration/test_sitl.py` (the sitl tier): `sitl_hover` = full
+   AUTO.TAKEOFF flight, `sitl_smoke` = wire round-trip (no Isaac). The public-API intro
+   is `getting-started/sitl/`.)
 
 Shared (private, not run directly):
   - _config / _builders  RL RunCfg (OmegaConf) -> Isaac Lab env/agent cfgs

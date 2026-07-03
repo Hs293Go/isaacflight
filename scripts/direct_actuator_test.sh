@@ -26,7 +26,6 @@ set -uo pipefail
 set -m
 
 IF_DIR="$HOME/python-scripts/isaacflight"
-HARNESS_OUT=/tmp/isaacflight_sitl_launch.txt
 HARNESS_LOG=/tmp/da_harness.log
 CTL_LOG=/tmp/da_controller.log
 SP_LOG=/tmp/da_setpoint.log
@@ -54,27 +53,27 @@ cleanup() {
   done
   # escapees the group-kill misses (SIGKILL by name -- SIGINT is worse: it truncated this
   # shell AND left PX4 + Isaac alive, the harness having no signal cleanup):
-  pkill -9 -f 'examples.sitl_launch'     2>/dev/null    # harness python -> reaps in-process Isaac
+  pkill -9 -f 'isaacflight-sitl-launch'     2>/dev/null    # harness python -> reaps in-process Isaac
   pkill -9 -f 'px4_sitl_default/bin/px4' 2>/dev/null    # HIL PX4 -> frees tcp:4560
   pkill -9 -f 'MicroXRCEAgent'           2>/dev/null
   [ -n "$CONTROLLER_PAT" ] && pkill -9 -f "$CONTROLLER_PAT" 2>/dev/null  # the external node
   sleep 2
 }
 trap cleanup EXIT
-rm -f "$HARNESS_OUT" "$HARNESS_LOG" "$CTL_LOG" "$SP_LOG"
+rm -f "$HARNESS_LOG" "$CTL_LOG" "$SP_LOG"
 
 echo "=== 1) harness (Isaac + PX4 + Agent, real-time HIL) ==="
 ( cd "$IF_DIR" && exec env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES \
     uv run --group isaaclab --group sitl \
-    python -m isaacflight.examples.sitl_launch --headless --agent --steps "$STEPS" \
+    isaacflight-sitl-launch --headless --agent --steps "$STEPS" \
     > "$HARNESS_LOG" 2>&1 ) &
 HARNESS_PID=$!
 for _ in $(seq 1 90); do
-  grep -q "PASSIVE harness running" "$HARNESS_OUT" 2>/dev/null && break
+  grep -q "PASSIVE harness running" "$HARNESS_LOG" 2>/dev/null && break
   grep -qiE "Traceback|CUDA error" "$HARNESS_LOG" 2>/dev/null && { echo "harness boot FAILED"; tail -5 "$HARNESS_LOG"; exit 1; }
   sleep 2
 done
-grep -q "PASSIVE harness running" "$HARNESS_OUT" || { echo "harness never came up"; tail -8 "$HARNESS_LOG"; exit 1; }
+grep -q "PASSIVE harness running" "$HARNESS_LOG" || { echo "harness never came up"; tail -8 "$HARNESS_LOG"; exit 1; }
 echo "harness up."
 
 echo "=== 2) external controller: $CONTROLLER_CMD ==="
@@ -89,17 +88,17 @@ SP_PID=$!
 echo "=== 4) watch for armed + climb (~40 s of flight) ==="
 for _ in $(seq 1 20); do
   sleep 2
-  last=$(grep -E "^\[sitl_launch\] k=" "$HARNESS_OUT" 2>/dev/null | tail -1)
+  last=$(grep -E "^\[sitl_launch\] k=" "$HARNESS_LOG" 2>/dev/null | tail -1)
   [ -n "$last" ] && echo "  ${last#\[sitl_launch\] }"
 done
 
 echo "=== verdict ==="
 echo "--- controller status ---"
 tail -6 "$CTL_LOG" 2>/dev/null
-armed_seen=0; grep -q "armed=True" "$HARNESS_OUT" 2>/dev/null && armed_seen=1
+armed_seen=0; grep -q "armed=True" "$HARNESS_LOG" 2>/dev/null && armed_seen=1
 # Altitudes of the armed samples, in order -> max overshoot + settled (tail mean). PASS =
 # armed AND the craft SETTLES within TOL of the setpoint (a mere climb-past no longer passes).
-grep "armed=True" "$HARNESS_OUT" 2>/dev/null \
+grep "armed=True" "$HARNESS_LOG" 2>/dev/null \
   | grep -oE 'pos=\([+-][0-9.]+,[+-][0-9.]+,[+-][0-9.]+\)' \
   | sed -E 's/.*,([+-][0-9.]+)\)/\1/' \
   | awk -v a="$armed_seen" -v t="$ALT" -v tol="$TOL" '
