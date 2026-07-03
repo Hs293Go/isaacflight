@@ -11,7 +11,7 @@ project at this umbrella level** — `cd` into a track and work there:
 | Track | What it does | Groups |
 |---|---|---|
 | [`rl/`](rl/) | boot Isaac → train + play a hover policy (rsl_rl PPO) | `isaaclab` |
-| `sitl/` | *(next)* PX4 SITL flies the Isaac drone over MAVLink HIL | `isaaclab` + `sitl` (+ a PX4 build) |
+| [`sitl/`](sitl/) | PX4 SITL flies the Isaac drone over MAVLink HIL (AUTO.TAKEOFF) | `isaaclab` + `sitl` (+ a PX4 build) |
 
 ```bash
 # RL track — from getting-started/rl/
@@ -19,8 +19,10 @@ env -u PYTHONPATH uv sync --group isaaclab
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
     python -u train_hover.py --headless
 
-# SITL track (coming) — from getting-started/sitl/
-# env -u PYTHONPATH uv sync --group isaaclab --group sitl
+# SITL track — from getting-started/sitl/ (needs a built PX4-Autopilot)
+env -u PYTHONPATH uv sync --group isaaclab --group sitl
+env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab --group sitl \
+    python -u fly_hover.py --headless
 ```
 
 **Why independent projects, not a uv workspace.** A workspace would share one `.venv` (Isaac

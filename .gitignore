@@ -18,3 +18,7 @@ train_out/
 
 # MkDocs build output (rendered by `mkdocs build`; CI publishes it to Pages)
 site/
+
+# The getting-started/ consumer demos are apps, not libraries -- their resolved lockfiles
+# pin the whole Isaac stack and aren't part of the demo (pyproject already pins the deps).
+getting-started/*/uv.lock

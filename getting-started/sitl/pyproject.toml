@@ -1,0 +1,45 @@
+[project]
+name = "isaacflight-getting-started-sitl"
+version = "0.1.0"
+description = "Minimal downstream consumer of isaacflight: fly PX4 SITL via the public API."
+requires-python = "==3.11.*"  # match isaacflight / Isaac Sim 5.1 / Isaac Lab 2.3.x (cp311)
+dependencies = ["isaacflight"]
+
+[dependency-groups]
+# Two opt-in groups, mirroring isaacflight's own. The Isaac Lab plant (Sim 5.1 / Lab 2.3.x,
+# cp311) from the NVIDIA index declared below:
+isaaclab = [
+    "isaacsim[all,extscache]==5.1.0.0",
+    "isaaclab[all]==2.3.2.post1",
+]
+# ...plus the PX4 / MAVLink HIL path (pymavlink) that `isaacflight.mavlink` needs. Sync BOTH:
+#   env -u PYTHONPATH uv sync --group isaaclab --group sitl
+sitl = ["pymavlink>=2.4"]
+
+[tool.uv]
+# A consumer APP, not a library -- only its dependencies need resolving, nothing built.
+package = false
+index-strategy = "unsafe-best-match"
+constraint-dependencies = ["lxml<7"]  # the isaaclab stack needs lxml<7 (from isaacflight)
+
+# isaacflight is UNPUBLISHED -> consume it as a local EDITABLE PATH dependency (two levels up
+# from getting-started/sitl/). Swap for a git source to consume a tagged release instead:
+# `isaacflight = { git = "https://.../isaacflight", tag = "v0.1.0" }`.
+[tool.uv.sources]
+isaacflight = { path = "../..", editable = true }
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88  # keep the demo held to isaacflight's 88-col house style
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+force-sort-within-sections = true
+known-first-party = ["isaacflight"]  # the package being demonstrated -> its own section
