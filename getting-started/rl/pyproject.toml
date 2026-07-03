@@ -1,0 +1,45 @@
+[project]
+name = "isaacflight-getting-started"
+version = "0.1.0"
+description = "Minimal downstream consumer of isaacflight: train a hover policy via the public API."
+requires-python = "==3.11.*"  # match isaacflight / Isaac Sim 5.1 / Isaac Lab 2.3.x (cp311)
+dependencies = ["isaacflight"]
+
+[dependency-groups]
+# Mirror isaacflight's own opt-in `isaaclab` group: the concrete Isaac Lab layer
+# (`isaacflight.lab`) needs Isaac Sim 5.1 / Isaac Lab 2.3.x (cp311), pulled from the
+# NVIDIA index declared below. Opt in with `uv sync --group isaaclab`.
+isaaclab = [
+    "isaacsim[all,extscache]==5.1.0.0",
+    "isaaclab[all]==2.3.2.post1",
+]
+
+[tool.uv]
+# This is a consumer APP, not a library -- nothing here needs to be built or installed,
+# only its dependencies resolved. So skip the build backend entirely.
+package = false
+index-strategy = "unsafe-best-match"
+constraint-dependencies = ["lxml<7"]  # the isaaclab stack needs lxml<7 (from isaacflight)
+
+# isaacflight is UNPUBLISHED, so consume it as a local EDITABLE PATH dependency. This is a
+# plain path source (NOT a uv workspace member -- that would require editing isaacflight's
+# root pyproject, which a downstream client can't do). Swap for a git source to consume a
+# tagged release instead: `isaacflight = { git = "https://.../isaacflight", tag = "v0.1.0" }`.
+[tool.uv.sources]
+isaacflight = { path = "../..", editable = true }
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88  # keep the demo held to isaacflight's 88-col house style
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+force-sort-within-sections = true
+known-first-party = ["isaacflight"]  # the package being demonstrated -> its own section
