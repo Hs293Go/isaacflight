@@ -173,12 +173,12 @@ try:
         dt=_DT,
         inertia=inertia,
         position=_WAYPOINTS[0],
-        # Gentle HORIZONTAL gains are required: horizontal control tilts the vehicle,
-        # and a stiff horizontal loop tumbles on the R-inflated attitude estimate (no
-        # accel leveling -> roll/pitch only via weak GPS-velocity coupling). Vertical
-        # (kp 2.0) just modulates thrust (no tilt), so it can be stiff.
-        kp=(0.8, 0.8, 2.0),
-        kv=(1.5, 1.5, 3.0),
+        # classical_sweep optimum, found on THIS mission (5 m legs, event-driven
+        # succession) at N=4096: stiff kp tracks best WITH a responsive near-true-R
+        # estimate (below). The old "gentle required" note held only for a laggy
+        # R-inflated estimate paired with stiff gains.
+        kp=(2.36, 2.36, 5.90),
+        kv=(2.25, 2.25, 4.51),
         ki=(0.1, 0.1, 0.1),
         kr=(40.0, 40.0, 20.0),
         kw=(8.0, 8.0, 4.0),
@@ -219,7 +219,9 @@ try:
         position=init.position[0],
         attitude=init.attitude[0],
         device=args.device,
-        config=EskfConfig(),  # tuning from EskfConfig defaults
+        # Sweep-paired estimator: R near true GPS (responsive) + a looser accel process
+        # noise -- the responsive estimate is what lets the stiff kp above stay stable.
+        config=EskfConfig(position_meas_std=0.10, accel_noise_density=1.03),
     )
     inertia_str = [round(x, 6) for x in inertia.tolist()]
     lines.append(
