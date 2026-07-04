@@ -39,7 +39,7 @@ from isaaclab_rl.rsl_rl import (  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 import torch  # noqa: E402
 
-from isaacflight import HoverTask  # noqa: E402
+from custom_task import SimpleHoverTask  # noqa: E402  our Task, defined in this project
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
 
@@ -59,8 +59,7 @@ env_cfg = LabVectorizedEnvCfg()
 env_cfg.scene.num_envs = args.num_envs
 env_cfg.sim.device = args.device
 env_cfg.seed = args.seed
-env_cfg.task = "hover"
-env_cfg.observation_space = HoverTask.OBS_DIM
+env_cfg.task_factory = lambda n, d: SimpleHoverTask(n, d)  # same Task as train_hover.py
 env = RslRlVecEnvWrapper(LabVectorizedEnv(env_cfg))
 
 agent_cfg = RslRlOnPolicyRunnerCfg(
@@ -106,7 +105,7 @@ for _ in range(args.steps):
     with torch.inference_mode():
         actions = policy(obs)
     obs, _rew, _dones, _extras = env.step(actions)
-    rel = obs["policy"][:, 0:3]  # HoverTask obs[:, 0:3] = target - position
+    rel = obs["policy"][:, 0:3]  # SimpleHoverTask obs[:, 0:3] = target - position
     dist_sum += float(torch.linalg.norm(rel, dim=-1).mean())
 env.close()
 

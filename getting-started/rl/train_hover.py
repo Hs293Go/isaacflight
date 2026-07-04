@@ -1,11 +1,12 @@
 """Train a PPO hover policy on isaacflight -- downstream-consumer walkthrough.
 
 A self-contained client of `isaacflight` that uses ONLY the public API. It boots Isaac
-Sim, builds the GPU-parallel hover env from the public `isaacflight.lab.runner` layer
-(which hosts the public `HoverTask`), hand-writes the rsl_rl PPO agent config -- the
-same values isaacflight's in-tree `examples._builders.make_agent_cfg` produces, spelled
-out here because a real client can't reach that private helper -- wraps for rsl_rl,
-and trains with `OnPolicyRunner`. Checkpoints land under `--log_dir`.
+Sim, injects OUR own `SimpleHoverTask` (defined in `custom_task.py`) into the public
+`LabVectorizedEnv` via `cfg.task_factory` -- proof that the kernel runner needs no
+knowledge of the task -- hand-writes the rsl_rl PPO agent config (the same values
+isaacflight's in-tree `examples._builders.make_agent_cfg` produces, spelled out because
+a real client can't reach that private helper), and trains with `OnPolicyRunner`.
+Checkpoints land under `--log_dir`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
         python -u train_hover.py --headless --iterations 50 --num_envs 4096
@@ -37,17 +38,18 @@ from isaaclab_rl.rsl_rl import (  # noqa: E402
 )
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 
-from isaacflight import HoverTask  # noqa: E402
+from custom_task import SimpleHoverTask  # noqa: E402  our Task, defined in this project
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
-# 1. Env cfg. LabVectorizedEnvCfg defaults already host HoverTask; we scale the batch,
-#    pick the device, and spell out the task <-> obs-width coupling for clarity.
+# 1. Env cfg. Scale the batch, pick the device, and inject our Task (below).
 env_cfg = LabVectorizedEnvCfg()
 env_cfg.scene.num_envs = args.num_envs
 env_cfg.sim.device = args.device
 env_cfg.seed = args.seed
-env_cfg.task = "hover"  # which kernel Task the env hosts
-env_cfg.observation_space = HoverTask.OBS_DIM  # obs width MUST match the chosen task
+# Inject OUR Task: a `(num_envs, device) -> Task` factory. The env sizes its observation
+# space from SimpleHoverTask.OBS_DIM automatically -- no hand-synced obs width, and the
+# kernel runner never imports or names our task.
+env_cfg.task_factory = lambda n, d: SimpleHoverTask(n, d)
 
 # 2. Agent cfg, SPELLED OUT (public API teaches the full stack; mirrors the private
 #    isaacflight.examples._builders.make_agent_cfg a real client cannot reach into).
@@ -58,7 +60,7 @@ agent_cfg = RslRlOnPolicyRunnerCfg(
     max_iterations=args.iterations,
     save_interval=50,
     experiment_name="hover",
-    # HoverTask emits one "policy" obs group; the critic shares it (no privileged obs).
+    # SimpleHoverTask emits one "policy" obs group; the critic shares it (no priv. obs).
     obs_groups={"policy": ["policy"], "critic": ["policy"]},
     policy=RslRlPpoActorCriticCfg(
         init_noise_std=1.0,
