@@ -273,12 +273,11 @@ class LocalPosition(Sensor):
         """ENU position (+ Gaussian noise if configured); None if not yet due."""
         if not self._due(dt):
             return None
-        pos = state.position
+        # Must clone in all branches to avoid in-place modification of the state tensor
+        pos = state.position.clone()
         if self._std is not None:
             noise = torch.randn(pos.shape, device=pos.device, generator=self._gen)
             pos += self._std * noise
-        else:
-            pos = pos.clone()
         return LocalPositionMeasurement(position=pos)
 
 

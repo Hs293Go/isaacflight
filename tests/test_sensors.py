@@ -98,3 +98,20 @@ def test_imu_noise_bias_is_reproducible_and_resettable():
     gen2 = torch.Generator().manual_seed(1)
     imu2 = Imu(num_envs=4, device="cpu", noise=ImuNoiseConfig(), generator=gen2)
     assert torch.allclose(imu2.update(_state(n=4), dt=0.01).accel, m.accel)
+
+
+def test_local_position_update_does_not_mutate_state():
+    """GPS sensor must NOT mutate the caller's State -- persistent-state callers (an
+    analytic-plant sweep whose true position IS the input) rely on it."""
+    pos = torch.tensor([[1.0, 2.0, 3.0]])
+    st = _state(pos=pos)
+    before = pos.clone()
+    gps = LocalPosition(
+        num_envs=1,
+        device="cpu",
+        noise=LocalPositionNoiseConfig(),
+        generator=torch.Generator().manual_seed(0),
+    )
+    m = gps.update(st, dt=0.01)
+    assert not torch.equal(m.position, before)  # the measurement IS noisy
+    assert torch.equal(st.position, before)  # ...but the input State is untouched
