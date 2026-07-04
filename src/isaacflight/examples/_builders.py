@@ -29,7 +29,21 @@ from isaacflight.tasks import HoverTask, RaceTask
 if TYPE_CHECKING:
     from omegaconf import DictConfig
 
-_TASK_OBS_DIM = {"hover": HoverTask.OBS_DIM, "race": RaceTask.OBS_DIM}
+    from isaacflight.task import TaskFactory
+
+
+def _task_factory(cfg: DictConfig) -> TaskFactory:
+    """Map the run config's task NAME to a `(num_envs, device) -> Task` factory.
+
+    The example layer may know the built-in tasks by name; the kernel runner
+    (`LabVectorizedEnv`) may not -- it just hosts whatever this builds.
+    """
+    if cfg.task == "race":
+        collide = cfg.env.collide_crash
+        return lambda n, d: RaceTask(n, d, collide_crash=collide)
+    if cfg.task == "hover":
+        return HoverTask  # the class IS a (num_envs, device) -> Task factory
+    raise ValueError(f"unknown task '{cfg.task}' (use 'hover' | 'race')")
 
 
 def make_env_cfg(
@@ -41,9 +55,8 @@ def make_env_cfg(
     env_cfg.sim.device = device
     env_cfg.seed = seed
     env_cfg.episode_length_s = cfg.env.episode_length_s
-    env_cfg.task = cfg.task  # "hover" | "race" -> which kernel Task the env hosts
-    env_cfg.observation_space = _TASK_OBS_DIM[cfg.task]  # must match the chosen task
-    env_cfg.collide_crash = cfg.env.collide_crash
+    # Inject the Task; the env sizes obs space from the task's OBS_DIM.
+    env_cfg.task_factory = _task_factory(cfg)
     env_cfg.airframe = cfg.env.airframe  # conf/airframe/<name>.yaml
     env_cfg.plant = cfg.env.plant  # optional motor-kind override
     env_cfg.max_thrust = cfg.env.max_thrust  # optional max-thrust override

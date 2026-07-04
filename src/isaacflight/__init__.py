@@ -34,7 +34,7 @@ from isaacflight.sensors import (
     Sensor,
 )
 from isaacflight.state import State
-from isaacflight.task import Task
+from isaacflight.task import Task, TaskFactory
 from isaacflight.tasks import HoverTask
 from isaacflight.vehicle import Vehicle
 
@@ -63,6 +63,7 @@ __all__ = [
     "Sensor",
     "State",
     "Task",
+    "TaskFactory",
     "VectorizedRunner",
     "Vehicle",
     "conversions",

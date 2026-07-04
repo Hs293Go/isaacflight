@@ -9,7 +9,8 @@ reading the `State` (+ task internals) and emitting batched obs/reward/done over
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import torch
 
@@ -18,7 +19,14 @@ if TYPE_CHECKING:
 
 
 class Task(ABC):
-    """Defines obs / reward / termination / spawn for a `Vehicle` over an env batch."""
+    """Defines obs / reward / termination / spawn for a `Vehicle` over an env batch.
+
+    Concrete tasks MUST set the class attribute `OBS_DIM` — the width of the observation
+    vector `observation()` returns. The runner reads it to size the env's observation
+    space, so a task and its obs width can never drift out of sync.
+    """
+
+    OBS_DIM: ClassVar[int]
 
     def pre_step(self, state: State) -> None:
         """Snapshot pre-physics state for delta rewards (progress = pos_new - pos_old).
@@ -74,3 +82,9 @@ class Task(ABC):
     @abstractmethod
     def reset(self, env_ids: Any = None) -> None:
         """Sample initial conditions for the given envs (the reset distribution)."""
+
+
+# The injection point for the runner: a callable `(num_envs, device) -> Task`. The
+# runner is task-agnostic -- it hosts whatever this builds, so a downstream user plugs
+# in their own Task without the kernel ever naming it.
+TaskFactory = Callable[[int, "torch.device | str"], Task]

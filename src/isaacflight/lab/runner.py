@@ -3,9 +3,9 @@
 This is where the kernel contracts compose into the validated GPU-parallel training path
 (IDR's ~257k steps/s). A `DirectRLEnv` whose step pipeline delegates to the kernel:
 `ArticulationVehicle` reads/writes the batched State and applies per-rotor thrust
-force-at-links, and a `Task` supplies obs/reward/done. The free-flyer racer +
-`HoverTask` is the minimal instance; swap the Task (racing course, manipulation
-reach) without touching the loop.
+force-at-links, and a `Task` supplies obs/reward/done. The env is **task-agnostic** --
+the caller injects the Task via `cfg.task_factory`, so a downstream user hosts their own
+problem (hold a pose, fly a course, reach a target) without the kernel naming it.
 
 The vectorized execution model has no `Backend`: the trainer supplies actions (the
 "backend" role lives outside the env, in the policy), so this realizes the kernel's
@@ -32,7 +32,7 @@ import torch
 from isaacflight import Actuation
 from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.lab.vehicle import ArticulationVehicle
-from isaacflight.tasks import HoverTask, RaceTask
+from isaacflight.task import TaskFactory
 
 # Borrowed free-flyer asset (see scripts/smoke_vehicle.py); vendor our own later.
 _RACER_USD = str(
@@ -43,12 +43,12 @@ _RACER_USD = str(
 
 @configclass
 class LabVectorizedEnvCfg(DirectRLEnvCfg):
-    """Config for the minimal hover instance of the vectorized runner."""
+    """Config for the vectorized runner. Task-agnostic: inject `task_factory`."""
 
     decimation = 1  # 100 Hz control at dt=0.01
     episode_length_s = 8.0
     action_space = 4  # per-rotor command [-1, 1]
-    observation_space = HoverTask.OBS_DIM
+    observation_space = 0  # auto-set from the injected task's OBS_DIM (see __init__)
     state_space = 0
 
     sim: SimulationCfg = SimulationCfg(dt=0.01, render_interval=1)
@@ -65,22 +65,32 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     )
 
     # custom (not part of DirectRLEnvCfg)
-    task: str = "hover"  # which kernel Task to host: "hover" | "race"
-    target: tuple[float, float, float] = (0.0, 0.0, 1.5)  # hover setpoint
+    task_factory: TaskFactory | None = None  # (num_envs, device) -> Task (required)
     spawn_noise: float = 0.3  # uniform +/- box around the init pose [m]
-    collide_crash: bool = False  # race: off-window gate-plane crossing is fatal (IDR)
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
     plant: str = ""  # override the airframe motor: "" (spec) | "linear" | "classical"
     max_thrust: float = 0.0  # override per-rotor max thrust [N] (0 = spec)
 
 
 class LabVectorizedEnv(DirectRLEnv):
-    """GPU-parallel hover over the kernel contracts (Vehicle + plant + Task)."""
+    """GPU-parallel training over the kernel contracts, hosting the injected Task."""
 
     cfg: LabVectorizedEnvCfg
 
     def __init__(self, cfg: LabVectorizedEnvCfg, render_mode: str | None = None, **kw):
-        """Build the env, then wire the kernel Vehicle / plant / Task over it."""
+        """Build the injected Task, then wire the Vehicle / plant over the env."""
+        # Build the Task FIRST so the env's obs width follows it (no hand-sync). A None
+        # factory means a task-less subclass (e.g. the classical sweep) that overrides
+        # obs/reward/done and sets observation_space itself.
+        self._task = None
+        if cfg.task_factory is not None:
+            self._task = cfg.task_factory(cfg.scene.num_envs, cfg.sim.device)
+            obs_dim = getattr(self._task, "OBS_DIM", None)
+            if obs_dim is None:
+                raise ValueError(
+                    f"{type(self._task).__name__} must set OBS_DIM (obs vector width)"
+                )
+            cfg.observation_space = obs_dim
         super().__init__(cfg, render_mode, **kw)
         dev = self.device
         # Data-driven airframe: conf/airframe/<name>.yaml -> USD (on the scene) +
@@ -100,12 +110,6 @@ class LabVectorizedEnv(DirectRLEnv):
             body_name="body",
             rotor_xy=self._quad.rotor_offsets,  # assert link order == geometry order
         )
-        # Pluggable Task over the same env/loop (the runner docstring's promise): swap
-        # the racing course / manipulation reach without touching the step pipeline.
-        if cfg.task == "race":
-            self._task = RaceTask(self.num_envs, dev, collide_crash=cfg.collide_crash)
-        else:
-            self._task = HoverTask(self.num_envs, dev, target=cfg.target)
         self._actions = torch.zeros((self.num_envs, 4), device=dev)
 
     def _setup_scene(self):
@@ -121,7 +125,8 @@ class LabVectorizedEnv(DirectRLEnv):
     # ------------------------------------------------------------- step pipeline
     def _pre_physics_step(self, actions: torch.Tensor):
         self._actions = actions.clamp(-1.0, 1.0)
-        self._task.pre_step(self._vehicle.read_state())
+        if self._task is not None:
+            self._task.pre_step(self._vehicle.read_state())
         self._vehicle.commit_step()  # latch v_before for the accel finite-diff
 
     def _apply_action(self):
@@ -150,10 +155,12 @@ class LabVectorizedEnv(DirectRLEnv):
 
     def _reset_idx(self, env_ids):
         super()._reset_idx(env_ids)
-        self._task.reset(env_ids)
         self._vehicle.reset(env_ids)
         self._quad.reset(env_ids)  # no-op for InstantMotor; resets the LaggedMotor
-        spawn = self._task.initial_state(env_ids)
+        spawn = None  # task-less env (sweep) -> falls through to the env-default spawn
+        if self._task is not None:
+            self._task.reset(env_ids)
+            spawn = self._task.initial_state(env_ids)
         if spawn is not None:
             # Task owns the spawn (racing: behind a random gate). ENU-FLU -> Isaac: add
             # env origins, convert the quat xyzw -> wxyz at the boundary.
