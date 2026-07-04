@@ -86,6 +86,21 @@ story + open work is in `docs/HANDOFF.md`.
 - **The plant is the allocation only** — rotor command→thrust *motor model* is deliberately
   out of scope (pluggable; adopt Isaac Lab's contrib `Multirotor`/`Thruster`). Dynamics is
   commodity; the moat is the integration + the aerial-manipulator niche.
+- **Never ship an analytic simulation plant.** A *simulation plant* integrates rigid-body
+  dynamics (F=ma, τ=Iω̇) to advance the vehicle's GROUND-TRUTH state. Shipped code (`src/`,
+  `examples/`) advances state ONLY through the GPU-parallel, Isaac-native articulation
+  plant — a hand-rolled one competes with the framework's moat. Analytic dynamics is
+  permitted ONLY under `tests/` (regression / verification).
+  - **Discriminator — which side of the line:** if the output is the next *ground-truth
+    state*, it is a plant → banned in shipped code. If the output is an *estimate* (a
+    filter) or a *command / allocation* (a controller), it is EXEMPT even when it uses a
+    signature below. Exempt modules: `eskf.py`, `control.py` (so the ESKF's nominal-
+    quaternion propagation and `QuadrotorPlant.allocate`'s inverse mixer are fine).
+  - **Grep signatures of a banned plant** (a violation OUTSIDE `tests/` and the exempt
+    modules above):
+    - `cross(omega, inertia * omega)` — Coriolis / centrifugal via the inertia tensor
+    - rotor forces → body wrench by crossing moment arms: `cross(r, F)`, `sum(rx*thrust)`
+    - `quat_multiply(q, angle_axis_to_quat(omega * dt))` advancing the TRUE attitude
 
 ## Code quality
 
