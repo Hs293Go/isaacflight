@@ -97,11 +97,13 @@ class PDController(Backend):
         self._tilt_max = float(tilt_max)
         self._sp_pos = torch.tensor(position, dtype=torch.float32)
         self._sp_yaw = float(yaw)
-        self.kp = torch.tensor(kp)
-        self.kv = torch.tensor(kv)
-        self.ki = torch.tensor(ki)
-        self.kr = torch.tensor(kr)
-        self.kw = torch.tensor(kw)
+        # Gains: (3,) shared across the batch, or (N, 3) per-env (a gain sweep). The
+        # loop math (`self.kp * e_pos` etc.) broadcasts against the (N, 3) errors.
+        self.kp = torch.as_tensor(kp, dtype=torch.float32)
+        self.kv = torch.as_tensor(kv, dtype=torch.float32)
+        self.ki = torch.as_tensor(ki, dtype=torch.float32)
+        self.kr = torch.as_tensor(kr, dtype=torch.float32)
+        self.kw = torch.as_tensor(kw, dtype=torch.float32)
         self._state: State | None = None
         self._i: torch.Tensor | None = None  # position-error integral, lazily sized
 

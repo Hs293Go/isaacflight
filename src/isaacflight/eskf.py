@@ -172,6 +172,7 @@ class Eskf:
 
         innovation = position - self.p  # (N, 3)
         s = h @ self.P @ h.mT + r_meas
+        s += 1e-6 * torch.eye(3, device=self._dev)  # jitter -> stays invertible
         gain = self.P @ h.mT @ torch.linalg.inv(s)  # (N, 15, 3)
         dx = torch.einsum("nij,nj->ni", gain, innovation)  # (N, 15)
         self._inject(dx)
@@ -207,6 +208,7 @@ class Eskf:
         r_meas = (self._mag_std**2).reshape(self._n, 1, 1)
 
         s = h @ self.P @ h.mT + r_meas
+        s += 1e-6  # jitter -> stays invertible across a wide gain sweep
         gain = self.P @ h.mT @ torch.linalg.inv(s)  # (N, 15, 1)
         dx = gain.squeeze(-1) * innovation[:, None]  # (N, 15)
         self._inject(dx)

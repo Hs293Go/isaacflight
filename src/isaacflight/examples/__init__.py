@@ -14,8 +14,10 @@ RL racing (rsl_rl PPO over LabVectorizedEnv; task=race) -- train, eval, watch:
   (the blessed policy needs agent.obs_normalization=true at eval/demo)
 
 Classical control (no RL):
-  - classical_nav  [demo]   PD + ESKF flies a free-flyer through waypoints on the
-                            ESTIMATE (not truth); event-driven region-of-attraction.
+  - classical_nav    [demo]   PD + ESKF flies a free-flyer through waypoints on the
+                              ESTIMATE (not truth); event-driven region-of-attraction.
+  - classical_sweep  [report] GPU-parallel gain sweep on the Isaac plant: N (ESKF, PD)
+                              tunings in one batch -> the best tracking gains.
 
 SITL -- PX4-over-MAVLink flies the Isaac drone (needs `--group sitl`; evolving):
   - sitl_offboard      [demo]   OFFBOARD -- WE own the setpoints; --mode position
