@@ -1,9 +1,9 @@
 [project]
 name = "isaacflight-getting-started"
 version = "0.1.0"
-description = "Minimal downstream consumer of isaacflight: train a hover policy via the public API."
+description = "Downstream consumer of isaacflight: train RL policies (hover, tracking) via the public API."
 requires-python = "==3.11.*"  # match isaacflight / Isaac Sim 5.1 / Isaac Lab 2.3.x (cp311)
-dependencies = ["isaacflight"]
+dependencies = ["isaacflight", "matplotlib>=3.8"]  # matplotlib for viz_track.py's GIF
 
 [dependency-groups]
 # Mirror isaacflight's own opt-in `isaaclab` group: the concrete Isaac Lab layer

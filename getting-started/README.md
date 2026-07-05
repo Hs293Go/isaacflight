@@ -10,7 +10,7 @@ project at this umbrella level** — `cd` into a track and work there:
 
 | Track | What it does | Groups |
 |---|---|---|
-| [`rl/`](rl/) | boot Isaac → train + play a hover policy (rsl_rl PPO) | `isaaclab` |
+| [`rl/`](rl/) | RL via the public `Task` API — Tier 1 hover, Tier 2 perception-aware target tracking (vs. an MPC) | `isaaclab` |
 | [`sitl/`](sitl/) | PX4 SITL flies the Isaac drone over MAVLink HIL (AUTO.TAKEOFF) | `isaaclab` + `sitl` (+ a PX4 build) |
 
 ```bash

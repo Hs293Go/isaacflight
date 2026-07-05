@@ -12,12 +12,12 @@ contract a new example's visualization must satisfy.
 
 ## Why this shape
 
-We benchmark against work whose deliverable is a *qualitative* clip — e.g.
-[Argus](https://github.com/brunopinto900/argus), a perception-aware tracking MPC whose README
-ships a top-down GIF (drone trail, amber camera **frustum**, center target) and **no numeric
-metric**. Matching only the clip would concede the comparison; reporting only a table would
-throw away the intuition the clip buys. The policy is the synthesis: **the reference's spatial
-legibility plus the numbers it never quantifies.**
+We benchmark against work whose shareable artifact is a *video* — e.g.
+[PAMPC](https://github.com/uzh-rpg/rpg_mpc) (Falanga et al.), the seminal perception-aware MPC,
+whose clips show the geometry (trajectory, camera **frustum**, landmark) but carry **no
+on-frame numbers**. Matching only the clip concedes the intuition; a bare table throws it
+away. The policy is the synthesis: **the reference's spatial legibility plus the
+authoritative metrics, on the same frame.**
 
 RTX first-person capture (the immersive cockpit view) is cinematic but **windowed-only**
 (headless RTX render-products crash the build), non-reproducible, and carries no on-frame
@@ -75,10 +75,10 @@ is threading. It is the qualitative signal the reference shows — colocated wit
 
 ## The two instances
 
-- **Tracking** — `getting-started/tracking/viz_track.py`:
+- **Tracking** — `getting-started/rl/viz_track.py`:
   left = the perception-aware orbit of a (drifting) target — the moving reference circle, the
   target + its path, the drone + trail, the FOV wedge; right = camera→target angle vs the FOV
-  edge; caption = `contour · lag · FOV keep`. Argus's frustum GIF, with the numbers added.
+  edge; caption = `contour · lag · FOV keep`. PAMPC's frustum clip, with the metrics on-frame.
 - **Racing** — `scripts/viz_race.py`, fed by `race_eval --dump`: left = the course in
   **3D** (gate windows as vertical frames, start green / others orange, the **next** gate
   lit), the hero + trail + nose tick threading them, ghosts; right = the gates-passed
