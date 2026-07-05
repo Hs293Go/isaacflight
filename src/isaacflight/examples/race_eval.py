@@ -10,6 +10,11 @@ that truncated without crashing), mean episode length, and peak gates (best sing
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
         isaacflight.examples.race_eval task=race run_name=race_gf \
         play.num_envs=256 env.episode_length_s=12 --headless
+
+Add ``--dump race.npz`` to record geometry, then render it Isaac-free into the headline
+GIF (the shared visualization grammar, docs/visualization.md):
+
+    env -u PYTHONPATH uv run python scripts/viz_race.py race.npz media/race.gif
 """
 
 import argparse
@@ -19,6 +24,8 @@ from pathlib import Path
 from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser(description="Survival eval (IDR protocol)")
+parser.add_argument("--dump", default="", help="dump geometry .npz for viz_race")
+parser.add_argument("--dump_envs", type=int, default=6, help="envs to record for viz")
 AppLauncher.add_app_launcher_args(parser)
 args, overrides = parser.parse_known_args()
 
@@ -26,6 +33,7 @@ app_launcher = AppLauncher(args)
 sim_app = app_launcher.app
 
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: E402
+import numpy as np  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 import torch  # noqa: E402
 
@@ -70,6 +78,11 @@ try:
     survived = torch.zeros(n, dtype=torch.bool, device=dev)
     peak = 0.0  # best single-env gates in the rollout (the quick-check metric)
 
+    # Optional geometry recording for viz_race.py (Isaac-free). Off by default; the
+    # reported metrics below use only the public `extras`, never this diagnostic dump.
+    k = min(args.dump_envs, n)
+    rec = {x: [] for x in ("pos", "quat", "gates", "next_gate")} if args.dump else None
+
     obs = env.get_observations()
     for t in range(horizon):
         with torch.inference_mode():
@@ -77,6 +90,14 @@ try:
         obs, _rew, dones, extras = env.step(actions)
         gp = extras["gates_passed"].float()  # pre-reset gates at this step
         peak = max(peak, float(gp.max()))
+        if (
+            rec is not None
+        ):  # env-local geometry of the first k envs (read_state is local)
+            st = raw._vehicle.read_state()
+            rec["pos"].append(st.position[:k].cpu().numpy())
+            rec["quat"].append(st.attitude[:k].cpu().numpy())
+            rec["gates"].append(gp[:k].cpu().numpy())
+            rec["next_gate"].append(raw._task._target_gate[:k].cpu().numpy())
         time_out = extras.get("time_outs", torch.zeros_like(dones)).bool()
         dones_b = dones.bool()
         first = dones_b & ~recorded  # this env's first outcome
@@ -99,6 +120,22 @@ try:
             f"mean_ep_len={mean_eplen:.0f} peak_gates={peak:.0f}"
         ),
     ]
+    if rec is not None:  # geometry + authoritative full-batch caption metrics -> .npz
+        np.savez(
+            args.dump,
+            pos=np.stack(rec["pos"]),  # (T, k, 3) env-local ENU
+            quat=np.stack(rec["quat"]),  # (T, k, 4) xyzw
+            gates=np.stack(rec["gates"]),  # (T, k) cumulative gates passed
+            next_gate=np.stack(rec["next_gate"]),  # (T, k) index of the chased gate
+            gate_pos=raw._task._gate_pos.cpu().numpy(),  # (G, 3) env-local gate centers
+            gate_yaw=raw._task._gate_yaw.cpu().numpy(),  # (G,) gate facing yaw [rad]
+            gate_size=float(raw._task._gate_size),  # window full-width [m]
+            dt=float(env_cfg.sim.dt),
+            mean_gates=mean_gates,  # full-batch caption metrics (match the reporter)
+            survival=survival * 100.0,
+            peak=peak,
+        )
+        lines.append(f"dumped race geometry ({k} envs) -> {args.dump}")
 except Exception as e:
     import traceback
 

@@ -32,6 +32,7 @@ class EnvCfg:
     num_envs: int = 4096
     episode_length_s: float = 8.0
     collide_crash: bool = False  # race: gates are kill-planes (IDR parity)
+    track: str = "diamond"  # race course: "diamond" (4-gate) | "figure8" (IDR, 8)
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
     plant: str | None = None  # override motor: None | "linear" | "classical"
     max_thrust: float | None = None  # override the airframe's per-rotor max thrust [N]

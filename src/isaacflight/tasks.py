@@ -111,6 +111,24 @@ class HoverTask(Task):
 _DEFAULT_GATE_POS = ((2.0, 0.0, 1.5), (4.0, 2.0, 1.5), (2.0, 4.0, 1.5), (0.0, 2.0, 1.5))
 _DEFAULT_GATE_YAW = (0.0, 1.5707963, 3.1415927, -1.5707963)  # +x, +y, -x, -y
 
+# IDR's 8-gate figure-8 (isaac-drone-racing examples/conf/track/figure8.yaml), converted
+# NED -> ENU: pos [n,e,d] -> [e,n,-d]; yaw_enu = pi/2 - yaw_ned (IDR's normal is local
+# +y where RaceTask's is local +x). Gates 1 and 5 share the (0,0) crossing of the 8.
+# The conversion is pinned by IDR's own start_pos: "1 m behind gate 0" lands exactly at
+# gate0 - 1.0 * normal0 (see the kernel test).
+_PI, _PI_2 = 3.1415927, 1.5707963
+FIGURE8_GATE_POS = (
+    (-1.5, 1.5, 1.5),
+    (0.0, 0.0, 1.5),
+    (1.5, -1.5, 1.5),
+    (3.0, 0.0, 1.5),
+    (1.5, 1.5, 1.5),
+    (0.0, 0.0, 1.5),
+    (-1.5, -1.5, 1.5),
+    (-3.0, 0.0, 1.5),
+)
+FIGURE8_GATE_YAW = (0.0, -_PI_2, 0.0, _PI_2, _PI, -_PI_2, _PI, _PI_2)
+
 
 def _rotate_into_gate(yaw: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
     """Rotate a world XY vector into the gate frame (x-axis along the gate normal).

@@ -24,7 +24,14 @@ from isaaclab_rl.rsl_rl import (
 
 from isaacflight.airframe import load_airframe
 from isaacflight.lab.runner import LabVectorizedEnvCfg
-from isaacflight.tasks import HoverTask, RaceTask
+from isaacflight.tasks import (
+    DEFAULT_GATE_POS,
+    DEFAULT_GATE_YAW,
+    FIGURE8_GATE_POS,
+    FIGURE8_GATE_YAW,
+    HoverTask,
+    RaceTask,
+)
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
@@ -39,8 +46,19 @@ def _task_factory(cfg: DictConfig) -> TaskFactory:
     (`LabVectorizedEnv`) may not -- it just hosts whatever this builds.
     """
     if cfg.task == "race":
+        tracks = {
+            "diamond": (DEFAULT_GATE_POS, DEFAULT_GATE_YAW),
+            "figure8": (FIGURE8_GATE_POS, FIGURE8_GATE_YAW),
+        }
+        if cfg.env.track not in tracks:
+            raise ValueError(
+                f"unknown track '{cfg.env.track}' (use {' | '.join(tracks)})"
+            )
+        gate_pos, gate_yaw = tracks[cfg.env.track]
         collide = cfg.env.collide_crash
-        return lambda n, d: RaceTask(n, d, collide_crash=collide)
+        return lambda n, d: RaceTask(
+            n, d, gate_pos=gate_pos, gate_yaw=gate_yaw, collide_crash=collide
+        )
     if cfg.task == "hover":
         return HoverTask  # the class IS a (num_envs, device) -> Task factory
     raise ValueError(f"unknown task '{cfg.task}' (use 'hover' | 'race')")
