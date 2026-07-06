@@ -55,6 +55,7 @@ class PDController(Backend):
         i_limit: float = 1.0,
         i_band: float = 0.3,
         tilt_max: float = 0.52,
+        tilt_limit: bool = True,
     ):
         """Construct the controller.
 
@@ -80,6 +81,8 @@ class PDController(Backend):
             tilt_max: max commanded tilt [rad] (~0.52 = 30 deg). Caps the horizontal
                 force so a large position error can't demand an extreme tilt that
                 overshoots + clamps the allocator -- big moves become accel-limited.
+            tilt_limit: enable the tilt cap (default True). Turn OFF to track an
+                aggressive trajectory whose feed-forward already needs a large tilt.
         """
         # Force-at-links control allocation: [Fz, tau_x, tau_y] -> per-rotor thrust. The
         # rotor +z forces give collective + r x F roll/pitch (the vehicle applies them
@@ -95,7 +98,10 @@ class PDController(Backend):
         self.i_limit = float(i_limit)
         self.i_band = float(i_band)
         self._tilt_max = float(tilt_max)
+        self._tilt_limit = bool(tilt_limit)
         self._sp_pos = torch.tensor(position, dtype=torch.float32)
+        self._sp_vel = torch.zeros(3)  # velocity feed-forward (0 = hold; set to track)
+        self._sp_acc = torch.zeros(3)  # acceleration feed-forward (0 = hold)
         self._sp_yaw = float(yaw)
         # Gains: (3,) shared across the batch, or (N, 3) per-env (a gain sweep). The
         # loop math (`self.kp * e_pos` etc.) broadcasts against the (N, 3) errors.
@@ -113,6 +119,8 @@ class PDController(Backend):
         self._inertia = self._inertia.to(device)
         self._mix3_inv = self._mix3_inv.to(device)
         self._sp_pos = self._sp_pos.to(device)
+        self._sp_vel = self._sp_vel.to(device)
+        self._sp_acc = self._sp_acc.to(device)
         for name in ("kp", "kv", "ki", "kr", "kw"):
             setattr(self, name, getattr(self, name).to(device))
         if self._i is not None:
@@ -136,23 +144,25 @@ class PDController(Backend):
 
         # ---- Loop 1: position/velocity (+ integral) -> thrust + desired attitude ----
         e_pos = self._sp_pos - s.position
-        e_vel = -s.linear_velocity  # velocity setpoint is 0 (hold)
+        e_vel = self._sp_vel - s.linear_velocity  # velocity feed-forward (0 = hold)
         # Anti-windup: integrate the position error only WITHIN `i_band` of the setpoint
         # (zero farther out). Unconditional integration saturated each transit -> the
         # error grew leg-over-leg and the horizontal loop diverged.
         near = (e_pos.norm(dim=-1, keepdim=True) < self.i_band).to(e_pos.dtype)
         self._i = near * (self._i + e_pos * self.dt).clamp(-self.i_limit, self.i_limit)
-        f_des = self.kp * e_pos + self.kv * e_vel + self.ki * self._i
+        f_des = self.kp * e_pos + self.kv * e_vel + self.ki * self._i + self._sp_acc
         f_des[..., 2] += self.gravity  # gravity feed-forward (ENU up)
         force_des = self._mass[..., None] * f_des  # (n, 3)
-        # Tilt limit: cap the horizontal force so the tilt stays <= tilt_max. A large
-        # position error otherwise demands an extreme tilt (1.4 m -> ~41 deg) that
-        # overshoots + clamps the allocator, and the horizontal loop diverges.
-        f_xy = force_des[..., :2]
-        f_xy_max = force_des[..., 2:3].clamp(min=1e-3) * math.tan(self._tilt_max)
-        fn = f_xy.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-        scale = (f_xy_max / fn).clamp(max=1.0)
-        force_des = torch.cat([f_xy * scale, force_des[..., 2:3]], dim=-1)
+        if self._tilt_limit:
+            # Tilt limit: cap the horizontal force so tilt stays <= tilt_max. A large
+            # position error otherwise demands an extreme tilt (1.4 m -> ~41 deg) that
+            # overshoots + clamps the allocator, diverging the horizontal loop. OFF for
+            # aggressive tracking whose feed-forward already needs a big tilt.
+            f_xy = force_des[..., :2]
+            f_xy_max = force_des[..., 2:3].clamp(min=1e-3) * math.tan(self._tilt_max)
+            fn = f_xy.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+            scale = (f_xy_max / fn).clamp(max=1.0)
+            force_des = torch.cat([f_xy * scale, force_des[..., 2:3]], dim=-1)
 
         b3 = rot[..., 2]  # body-up in world
         thrust = (force_des * b3).sum(dim=-1)  # project onto body-up

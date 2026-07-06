@@ -19,8 +19,8 @@ _REPO = Path(__file__).resolve().parents[2]
 _TIMEOUT_S = 900
 
 
-def test_sweep_finds_a_mission_completing_tuning(tmp_path):
-    """A small sweep exits 0: its best tuning flies classical_nav's whole mission."""
+def test_sweep_finds_a_tight_tracking_tuning(tmp_path):
+    """A small sweep exits 0: its best tuning HUGS the Split-S within 50 cm."""
     out = tmp_path / "sweep.txt"
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env["OMNI_KIT_ACCEPT_EULA"] = "YES"
@@ -31,8 +31,6 @@ def test_sweep_finds_a_mission_completing_tuning(tmp_path):
             "isaacflight.examples.classical_sweep",
             "--n_envs",
             "128",
-            "--total_steps",
-            "3000",
             f"--out={out}",
             "--headless",
         ],
@@ -42,11 +40,9 @@ def test_sweep_finds_a_mission_completing_tuning(tmp_path):
         check=False,
     )
     verdict = out.read_text() if out.exists() else "(no verdict written)"
-    assert proc.returncode == 0, verdict  # exit 0 iff the best tuning reaches every wp
-    best = re.search(r"best reaches (\d+)/(\d+), score=([\d.]+)", verdict)
-    allwp = re.search(r": (\d+) reached all (\d+)", verdict)
-    assert best is not None and allwp is not None, verdict
-    reached, n_wp, score = int(best[1]), int(best[2]), float(best[3])
-    assert reached == n_wp  # the best tuning completes classical_nav's mission
-    assert score < 1.0  # a completer's score is just its tracking tiebreak (< 1)
-    assert int(allwp[1]) >= 1  # the sweep discriminates: at least one tuning finishes
+    assert proc.returncode == 0, verdict  # exit 0 iff the best tracking RMS < 50 cm
+    m = re.search(r"best RMS ([\d.]+) cm \(median ([\d.]+) cm\)", verdict)
+    assert m is not None, verdict
+    best, median = float(m[1]), float(m[2])
+    assert best < 50.0  # the best tuning hugs the Split-S tightly on the real plant
+    assert best <= median  # the sweep discriminates: the argmin beats the median

@@ -74,10 +74,11 @@ class Eskf:
         position: torch.Tensor,
         attitude: torch.Tensor,
         device: torch.device | str,
+        velocity: torch.Tensor | None = None,
         config: EskfConfig | None = None,
         gravity: float = 9.81,
     ):
-        """Init the nominal state from a reference pose; set the covariance."""
+        """Init the nominal state from a reference pose (+ optional velocity)."""
         self.cfg = config or EskfConfig()
         dev = torch.device(device)
         self._dev = dev
@@ -85,7 +86,11 @@ class Eskf:
         n = self.p.shape[0]
         self._n = n
         self.q = attitude.detach().to(dev).reshape(-1, 4).clone()  # (N, 4)
-        self.v = torch.zeros(n, 3, device=dev)
+        self.v = (
+            torch.zeros(n, 3, device=dev)
+            if velocity is None
+            else velocity.detach().to(dev).reshape(-1, 3).clone()
+        )
         self.accel_bias = torch.zeros(n, 3, device=dev)
         self.gyro_bias = torch.zeros(n, 3, device=dev)
         self.gravity = torch.tensor([0.0, 0.0, -gravity], device=dev)  # ENU points down

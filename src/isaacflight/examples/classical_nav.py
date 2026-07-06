@@ -1,21 +1,23 @@
-"""PD point-to-point navigation on ESTIMATED state (an ESKF, not truth).
+"""PD trajectory tracking on ESTIMATED state (an ESKF, not truth).
 
-A `PDController` flies one free-flyer through a sequence of waypoints, closing the loop
+A `PDController` flies one free-flyer along a MINIMUM-SNAP trajectory, closing the loop
 over ESTIMATED state: each step synthesizes an `Imu`, a noisy `LocalPosition`, and a
 `Magnetometer` from the true `State`, feeds a basic `Eskf` (IMU predict + GPS + compass
-correct), and the controller flies on `eskf.state()`. The compass is always fused, for
-parity with the SITL/PX4 backend: mag-less, the ESKF's yaw drifts in near-hover (as on
-the mag-less field autopilots) and this fixed-yaw path diverges once yaw runs away.
-Waypoint succession is event-driven: the true position must ENTER a region of attraction
-around each waypoint and HOLD it for a dwell time before advancing (a missed waypoint
-times out). Per-waypoint progress (reached time / timeout) -> the console + a JSON file.
+correct), and the controller flies on `eskf.state()`. The reference `r(t)` -- position
+AND velocity/acceleration feed-forward -- is a smooth min-snap spline through a closed
+SADDLE circuit (two Split-S loops on a figure-8), built inline by `minsnap` at startup.
+The score is the standard min-snap TRACKING error -- how tightly the flown path hugs
+`r(t)`, as position-error RMS and max over the WHOLE lap (Mellinger & Kumar 2011; Lee et
+al. 2010). The knot is tied (closed loop), so the drone spawns MOVING at `r'(0)`; the
+circuit peaks ~28 deg, flown with the PD tilt limit OFF. The compass is always fused for
+SITL/PX4 parity -- mag-less, the ESKF yaw drifts in near-hover and this fixed-yaw path
+diverges.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
         python -m isaacflight.examples.classical_nav --headless
 """
 
 import argparse
-import json
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
@@ -25,27 +27,10 @@ _RACER_USD = str(
     / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
 )
 
-# A navigation path: climb, a 5 m square in the plane, then descend. Each waypoint is
-# reached by dwelling in its region of attraction before the next is commanded.
-_WAYPOINTS = [
-    (0.0, 0.0, 1.5),  # climb from the 1.0 m spawn
-    (5.0, 0.0, 1.5),  # +x
-    (5.0, 5.0, 1.5),  # +y
-    (0.0, 0.0, 1.5),  # diagonal return
-    (0.0, 0.0, 1.0),  # descend
-]
-_ATTRACT_RADIUS = 0.2  # [m]: region of attraction around a waypoint
-_DWELL_STEPS = 100  # steps to hold inside the region before advancing (1 s at dt=0.01)
-_MAX_STEPS = 2000  # per-waypoint step cap (timeout) so a missed waypoint can't hang
-
-parser = argparse.ArgumentParser(description="PD point-to-point nav on ESKF state")
+parser = argparse.ArgumentParser(description="PD trajectory tracking on ESKF state")
 parser.add_argument("--usd", default=_RACER_USD, help="free-flyer USD")
-parser.add_argument(
-    "--max_steps", type=int, default=_MAX_STEPS, help="max steps per waypoint (timeout)"
-)
-parser.add_argument(
-    "--out", default=None, help="verdict + JSON mirror (default: console only)"
-)
+parser.add_argument("--out", default=None, help="verdict mirror (console-only default)")
+parser.add_argument("--dump", default=None, help="save ts/ref/true/err to .npz")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 
@@ -55,6 +40,7 @@ sim_app = app_launcher.app
 from isaaclab.assets import Articulation, ArticulationCfg  # noqa: E402
 import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext  # noqa: E402
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import (  # noqa: E402
@@ -69,6 +55,7 @@ from isaacflight import (  # noqa: E402
     PDController,
 )
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
+from isaacflight.examples._trajectory import saddle  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402
 
@@ -81,64 +68,18 @@ _GPS_HZ = 100.0  # GPS/correct rate [Hz]. Correcting every step is fine WITH R i
 _HOME_LAT, _HOME_LON = 47.4, 8.5  # deg (default home) for the WMM field
 
 
-def _build_robot(spawn_z: float) -> Articulation:
-    """Spawn ground, light, and the free-flyer at `spawn_z`; return its Articulation."""
+def _build_robot(spawn, spawn_vel) -> Articulation:
+    """Spawn ground, light, and the free-flyer at r(0), moving at r'(0); return it."""
     cfg = ArticulationCfg(
         prim_path="/World/Robot",
         spawn=sim_utils.UsdFileCfg(usd_path=args.usd),
         init_state=ArticulationCfg.InitialStateCfg(
-            pos=(0.0, 0.0, spawn_z), joint_pos={}, joint_vel={}
+            pos=spawn, lin_vel=spawn_vel, joint_pos={}, joint_vel={}
         ),
         actuators={},
     )
     add_ground_and_lighting()
     return Articulation(cfg)
-
-
-def _fly_to(wp, robot, veh, ctl, imu, gps, mag, eskf) -> dict:
-    """Fly toward `wp` on the ESTIMATE; advance once the region of attraction is held.
-
-    Event-driven waypoint succession: the TRUE position must ENTER `_ATTRACT_RADIUS` of
-    `wp` and STAY inside for `_DWELL_STEPS` (leaving resets the dwell), then we advance.
-    `_MAX_STEPS` caps the wait so a missed waypoint can't hang the run.
-    """
-    ctl.set_position(tuple(wp))
-    wp_t = torch.tensor(wp, device=args.device)
-    enter_step, dwell, reached = None, 0, False
-    truth = veh.read_state()
-    for step in range(args.max_steps):
-        veh.commit_step()
-        truth = veh.read_state()  # sensors + the (honest) region check
-        imu_m = imu.update(truth, _DT)
-        gps_m = gps.update(truth, _DT)
-        mag_m = mag.update(truth, _DT)
-        eskf.predict(imu_m.accel[0], imu_m.gyro[0], _DT)
-        if gps_m is not None:
-            eskf.update_position(gps_m.position[0])
-        if mag_m is not None:  # compass heading -> yaw observable (else drift)
-            eskf.update_mag(mag_m.field[0], mag.field_enu)
-        ctl.update_state(eskf.state())
-        veh.apply_actuation(ctl.actuation())
-        robot.write_data_to_sim()
-        sim.step()
-        robot.update(_DT)
-        if float(torch.linalg.norm(truth.position[0] - wp_t)) < _ATTRACT_RADIUS:
-            enter_step = step if enter_step is None else enter_step
-            dwell += 1
-            if dwell >= _DWELL_STEPS:  # held the region -> advance
-                reached = True
-                break
-        else:
-            enter_step, dwell = None, 0  # left the region -> restart the dwell
-    reached_s = None  # None = timed out before dwelling in the region
-    if reached and enter_step is not None:
-        reached_s = round(enter_step * _DT, 2)
-    return {
-        "wp": [round(x, 2) for x in wp],
-        "reached_s": reached_s,
-        "held_s": round(dwell * _DT, 2),
-        "final_pos": [round(x, 3) for x in truth.position[0].tolist()],
-    }
 
 
 sim = SimulationContext(
@@ -156,9 +97,23 @@ sim = SimulationContext(
 )
 lines = []
 try:
-    robot = _build_robot(spawn_z=1.0)  # start BELOW the first waypoint
+    ts_np, pos_np, vel_np, acc_np = saddle(_DT)  # generate the closed circuit inline
+    ref_pos = torch.tensor(pos_np, dtype=torch.float32, device=args.device)  # (T, 3)
+    ref_vel = torch.tensor(vel_np, dtype=torch.float32, device=args.device)
+    ref_acc = torch.tensor(acc_np, dtype=torch.float32, device=args.device)
+    steps = ref_pos.shape[0]
+    r0, v0 = pos_np[0], vel_np[0]  # spawn ON the circuit, MOVING at r'(0) (knot tied)
+    spawn = (float(r0[0]), float(r0[1]), float(r0[2]))
+    spawn_vel = (float(v0[0]), float(v0[1]), float(v0[2]))
+
+    robot = _build_robot(spawn, spawn_vel)
     sim.reset()
     n = robot.num_instances
+    # init_state.lin_vel isn't applied by reset; write r'(0) so the drone STARTS on the
+    # moving circuit (else it lags the reference and spikes at t=0).
+    root_vel = torch.zeros(n, 6, device=args.device)
+    root_vel[:, :3] = torch.tensor(spawn_vel, device=args.device)
+    robot.write_root_velocity_to_sim(root_vel)
     mass = float(robot.root_physx_view.get_masses().sum(dim=-1)[0])
     bid = int(robot.find_bodies("body")[0][0])
     inertia_full = robot.root_physx_view.get_inertias()[0, bid].reshape(3, 3)
@@ -172,16 +127,16 @@ try:
         mass=mass,
         dt=_DT,
         inertia=inertia,
-        position=_WAYPOINTS[0],
-        # classical_sweep optimum, found on THIS mission (5 m legs, event-driven
-        # succession) at N=4096: stiff kp tracks best WITH a responsive near-true-R
-        # estimate (below). The old "gentle required" note held only for a laggy
-        # R-inflated estimate paired with stiff gains.
-        kp=(2.36, 2.36, 5.90),
-        kv=(2.25, 2.25, 4.51),
+        position=spawn,
+        # classical_sweep optimum on the SADDLE circuit's tracking RMS (the min-snap
+        # hug): the velocity/accel feed-forward (set per step) does the bulk on the
+        # aggressive 3D circuit; kp/kv tighten the residual to ~9-10 cm RMS.
+        kp=(3.15, 3.15, 7.89),
+        kv=(5.90, 5.90, 11.80),
         ki=(0.1, 0.1, 0.1),
         kr=(40.0, 40.0, 20.0),
         kw=(8.0, 8.0, 4.0),
+        tilt_limit=False,  # the saddle's feed-forward needs up to ~28 deg tilt
     ).to(args.device)
     veh = ArticulationVehicle(
         robot,
@@ -218,37 +173,72 @@ try:
     eskf = Eskf(
         position=init.position[0],
         attitude=init.attitude[0],
+        velocity=init.linear_velocity[0],  # spawn MOVING -> no warmup transient
         device=args.device,
-        # Sweep-paired estimator: R near true GPS (responsive) + a looser accel process
-        # noise -- the responsive estimate is what lets the stiff kp above stay stable.
-        config=EskfConfig(position_meas_std=0.10, accel_noise_density=1.03),
+        # Sweep-paired estimator for the saddle: a moderately responsive R (0.054) with
+        # a looser accel process noise -- the pairing the sweep found for this circuit.
+        config=EskfConfig(position_meas_std=0.054, accel_noise_density=1.768),
     )
     inertia_str = [round(x, 6) for x in inertia.tolist()]
     lines.append(
         f"booted: mass={mass:.4f} kg, inertia_diag={inertia_str} mag=on (SITL parity)"
     )
 
-    legs = [_fly_to(wp, robot, veh, ctl, imu, gps, mag, eskf) for wp in _WAYPOINTS]
-    for i, m in enumerate(legs):
-        status = (
-            f"reached @ {m['reached_s']}s (held {m['held_s']}s)"
-            if m["reached_s"] is not None
-            else f"TIMEOUT (best held {m['held_s']}s)"
-        )
-        lines.append(f"wp{i} {m['wp']} -> {status}  pos={m['final_pos']}")
-        print(f"[classical_nav] {lines[-1]}", flush=True)
+    # Track the trajectory: set the per-step reference (pos + vel/accel feed-forward),
+    # estimate, control, and log the TRUE tracking error ||p - r(t)|| (on truth).
+    err = torch.zeros(steps, device=args.device)
+    true_pos = torch.zeros(steps, 3, device=args.device)
+    for k in range(steps):
+        truth = veh.read_state()  # accel = finite-diff vs the last commit (v_{k-1})
+        imu_m = imu.update(truth, _DT)
+        gps_m = gps.update(truth, _DT)
+        mag_m = mag.update(truth, _DT)
+        eskf.predict(imu_m.accel[0], imu_m.gyro[0], _DT)
+        if gps_m is not None:
+            eskf.update_position(gps_m.position[0])
+        if mag_m is not None:  # compass heading -> yaw observable (else drift)
+            eskf.update_mag(mag_m.field[0], mag.field_enu)
+        ctl._sp_pos = ref_pos[k]  # per-step reference + feed-forward (trajectory track)
+        ctl._sp_vel = ref_vel[k]
+        ctl._sp_acc = ref_acc[k]
+        ctl.update_state(eskf.state())
+        veh.apply_actuation(ctl.actuation())
+        veh.commit_step()  # latch v_k for the NEXT accel finite-diff (else IMU accel=0)
+        robot.write_data_to_sim()
+        sim.step()
+        robot.update(_DT)
+        err[k] = torch.linalg.norm(truth.position[0] - ref_pos[k])
+        true_pos[k] = truth.position[0]
 
-    reached = sum(1 for m in legs if m["reached_s"] is not None)
-    tag = "OK" if reached == len(legs) else "PARTIAL"
-    lines.append(f"[{tag}] reached {reached}/{len(legs)} waypoints")
-    if args.out:  # opt-in mirror; the console print is the demo's real output
-        Path(args.out + ".json").write_text(
-            json.dumps(legs, indent=2), encoding="utf-8"
+    e = err.cpu().numpy()  # ||p - r(t)|| over the whole trajectory (the min-snap hug)
+    delta = true_pos.cpu().numpy() - pos_np  # (T, 3) true - reference
+    rms = float(np.sqrt((e**2).mean()))
+    exy = float(np.sqrt((np.linalg.norm(delta[:, :2], axis=1) ** 2).mean()))
+    ez = float(np.sqrt((delta[:, 2] ** 2).mean()))
+    lines.append(
+        f"trajectory: {steps} steps ({steps * _DT:.1f}s), tracked on the ESKF estimate"
+    )
+    # Standard min-snap tracking metric (Mellinger & Kumar 2011; Lee et al. 2010): how
+    # tightly the flown path HUGS the reference over the whole flight (no steady state).
+    lines.append(
+        f"tracking error: RMS {rms * 100:.1f} cm, max {e.max() * 100:.1f} cm "
+        f"(horizontal {exy * 100:.1f} cm, vertical {ez * 100:.1f} cm)"
+    )
+    print("\n".join(f"[classical_nav] {ln}" for ln in lines[-2:]), flush=True)
+    if args.dump:
+        np.savez(
+            args.dump,
+            ts=ts_np,
+            ref=pos_np,
+            true=true_pos.cpu().numpy(),
+            err=e,
+            rms=rms,
         )
-except Exception as e:
+        lines.append(f"dumped tracking geometry -> {args.dump}")
+except Exception as ex:
     import traceback
 
-    lines += ["[FAIL] " + repr(e), traceback.format_exc()]
+    lines += ["[FAIL] " + repr(ex), traceback.format_exc()]
 
 print("\n".join(lines), flush=True)  # console (Isaac shows flushed stdout)
 if args.out:  # opt-in file mirror (agents/CI); default run is console-only
