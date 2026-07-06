@@ -30,6 +30,7 @@ sim_app = app_launcher.app
 
 import torch  # noqa: E402
 
+from isaacflight import HoverTask  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
 
@@ -55,6 +56,11 @@ try:
     cfg = LabVectorizedEnvCfg()
     cfg.scene.num_envs = args.num_envs
     cfg.sim.device = args.device
+    cfg.task_factory = HoverTask  # the env is task-pluggable; this smoke hosts hover
+    # The lagged (classical) motor hovers at action 0 (thrust = max*w^2, w=0.5 ->
+    # ~mg/4 at TWR 4); the linear motor's action 0 is HALF THROTTLE (a 2x-weight
+    # climb), which would break this smoke's a=0-hovers premise.
+    cfg.plant = "classical"
     env = LabVectorizedEnv(cfg)
     lines += [
         f"constructed: num_envs={env.num_envs} device={env.device}",
