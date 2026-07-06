@@ -1,8 +1,9 @@
-"""Train a PPO policy to hover on `LabVectorizedEnv` via rsl_rl (Isaac Lab's runner).
+"""Train a PPO policy (race by default, or hover) on `LabVectorizedEnv` via rsl_rl.
 
 The RL counterpart to `examples/classical_nav.py`: instead of a hand-tuned PD
-backend, a PPO policy learns the per-rotor commands that hold the `HoverTask`
-target over thousands of GPU-parallel envs. This realizes the kernel's
+backend, a PPO policy learns the per-rotor commands for the injected kernel
+Task (`task=race` gate course | `task=hover`), thousands of GPU-parallel envs at
+once. This realizes the kernel's
 `VectorizedRunner` role end to end -- `LabVectorizedEnv` (a `DirectRLEnv`) wrapped
 for rsl_rl, trained by `OnPolicyRunner`.
 
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
-parser = argparse.ArgumentParser(description="Train a PPO hover policy (rsl_rl)")
+parser = argparse.ArgumentParser(description="Train a PPO policy (task=race|hover)")
 AppLauncher.add_app_launcher_args(parser)
 args, overrides = parser.parse_known_args()  # overrides: dotted key=value for OmegaConf
 

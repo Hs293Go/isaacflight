@@ -10,7 +10,8 @@ A torch-native, Isaac-Lab-first framework kernel that **boots and flies**:
 
 - **Kernel** (torch-only, imports without the sim): `State` + frames, the `Vehicle` /
   `Sensor` / `Backend` / `Task` / `Runner` ABCs (`Task` now has `pre_step`/`post_step`
-  lifecycle hooks), `Actuation`, `QuadrotorPlant`, `PDController`, `HoverTask`, `RaceTask`
+  lifecycle hooks), `Actuation`, the `Quadrotor` airframe + `Motor`, `PDController`,
+  `HoverTask`, `RaceTask`
   (gate-progress, ported from IDR), and the math libs `conversions` + `so3`.
 - **Lab** (isaaclab impls): `ArticulationVehicle`, `LabVectorizedEnv` (kernel composed into
   a `DirectRLEnv`; task-pluggable via `cfg.task` = "hover" | "race", same loop).
@@ -210,18 +211,19 @@ pinned at the 800 cap and reward went strongly positive (+1175 at it 199).
    - **Visual gates**: a `_setup_scene` gate-spawn hook for a windowed demo (rewards use
      virtual gate planes, no meshes).
    - Hover polish (optional): tighten `pos_scale`, add an action-rate penalty.
-2. **Migrate off the deprecated API** — Isaac Lab warns `set_external_force_and_torque` →
-   `permanent_wrench_composer.set_forces_and_torques`; update `ArticulationVehicle`.
-3. **The SITL half** — make `LockstepRunner` concrete (PX4/ArduPilot over MAVLink, the
-   blocking backend), rebasing quadsim's backends onto the kernel `Backend`. **Timeout-aware:
-   PX4 lockstep can hang.**
+2. **DONE — migrated off the deprecated API.** `ArticulationVehicle` applies wrenches via
+   `permanent_wrench_composer.set_forces_and_torques`.
+3. **DONE — the SITL half is live.** `isaacflight.mavlink` (codec / transport / timeout-
+   aware `LockstepSession` / `Px4Backend` / runner), loopback-tested; PX4 flies the Isaac
+   drone to a stable hover (see docs/SITL_BACKEND.md, docs/OFFBOARD.md).
 4. **Aerial manipulator** — the articulated case (base + rotor links + arm joints): the
    `Actuation.joint_effort`/`joint_position` channels + a manipulation `Task`. This is the
    niche/moat (a floating-base Articulation; rigid-free-flyer RL incumbents don't target it).
-5. **Vendor an asset** — the examples borrow IDR's `racer.usd` via `parents[4]`; ship an
-   isaacflight-native free-flyer (and gates) to cut the IDR dependency.
-6. **Optional polish** — `conversions`→`so3` euler dedup; nudge dome/key/gain knobs to match
-   IDR's demo.gif more closely.
+5. **DONE — assets vendored.** `racer.usd` (IDR, same author) + `iris.usd` (Pegasus,
+   BSD-3) ship in `isaacflight/assets` with provenance in NOTICE.md; `conf/` is packaged;
+   no `parents[4]` reaches remain. (Visual gate meshes remain demo-only.)
+6. **Optional polish** — `conversions`→`so3` euler dedup DONE (thin delegates); nudge
+   dome/key/gain knobs to match IDR's demo.gif more closely.
 
 ## Known issues / caveats
 

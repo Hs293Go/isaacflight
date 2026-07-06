@@ -7,9 +7,9 @@ emits an `Actuation` with the per-rotor command PX4 chose.
 
 Unlike Pegasus it does NOT reimplement a thrust curve (no input_offset/scaling/
 zero_position): it remaps PX4's normalized motor outputs to the airframe's `[-1, 1]`
-action and emits `Actuation(rotor=...)`; the runner's shared `Quadrotor.step` turns that
-into the body wrench -- SITL and RL ride one motor model. Frame work is the `State`
-NED-FRD accessors + `conversions` (our IMU/State are ENU-FLU; PX4 HIL is NED-FRD).
+action, emitting `Actuation(rotor=...)`; the runner's shared `Quadrotor.thrusts`
+turns that into the body wrench -- SITL and RL ride one motor model. Frames are the
+`State` NED-FRD accessors + `conversions` (IMU/State are ENU-FLU; PX4 HIL is NED-FRD).
 """
 
 from __future__ import annotations
@@ -119,8 +119,8 @@ class Px4Backend(Backend):
     def actuation(self) -> Actuation:
         """Run one lockstep exchange; map PX4's outputs to a per-rotor `Actuation`.
 
-        Returns the airframe `[-1, 1]` action (the runner's `Quadrotor.step` makes the
-        wrench). Raises `LockstepTimeoutError` (via the session) if PX4 does not reply.
+        Returns the airframe `[-1, 1]` action (the runner's `Quadrotor.thrusts`
+        builds the wrench); raises `LockstepTimeoutError` if PX4 does not reply.
         """
         if self._state is None or self._imu is None:
             raise RuntimeError("need a State and an IMU update before actuation()")

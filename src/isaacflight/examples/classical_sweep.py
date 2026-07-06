@@ -1,9 +1,9 @@
-"""GPU-parallel classical gain sweep on classical_nav's Split-S TRACKING objective.
+"""GPU-parallel classical gain sweep on classical_nav's saddle TRACKING objective.
 
 The classical counterpart to the RL race workflow -- and the payoff of the batch-aware
 ESKF. N drones on Isaac's GPU-parallel articulation plant (PhysX integrates the dynamics
 force-at-links -- no analytic plant, per CLAUDE.md), each tracking the SAME min-snap
-Split-S (from `_trajectory` -- exactly what `classical_nav` flies) with a DIFFERENT
+saddle circuit (`_trajectory` -- exactly what `classical_nav` flies) with a DIFFERENT
 (ESKF, PD) gain vector. Scored by the standard min-snap TRACKING error -- position-error
 RMS over the whole trajectory (Mellinger & Kumar 2011; Lee et al. 2010) -- so the argmin
 HUGS the maneuver tightest and transfers straight to classical_nav.
@@ -71,7 +71,7 @@ _BASE_KV = (1.5, 1.5, 3.0)
 
 
 class _SweepEnv(LabVectorizedEnv):
-    """`LabVectorizedEnv` tracking one shared Split-S per env, one gain vector each.
+    """`LabVectorizedEnv` tracking one shared saddle per env, one gain vector each.
 
     PhysX stays the plant. The step hooks run the classical stack (sensors -> ESKF -> PD
     WITH velocity/accel feed-forward -> force-at-links) tracking a shared min-snap
@@ -154,7 +154,7 @@ def _loguniform(lo, hi, n, gen, dev):
 def run_sweep(
     n_envs: int = 4096, seed: int = 0, rec_k: int = 0, showcase: bool = False
 ) -> dict:
-    """Sweep N (ESKF, PD) gains tracking the Split-S; return RMS scores + argmin."""
+    """Sweep N (ESKF, PD) gains tracking the saddle; return RMS scores + argmin."""
     ts, pos, vel, acc = saddle(_DT)  # the shared min-snap saddle circuit (numpy)
     r0, v0 = pos[0], vel[0]
     cfg = LabVectorizedEnvCfg()  # task_factory=None -> task-less (physics-only) env
@@ -289,7 +289,7 @@ def _main() -> None:
         best_rms = float(r["rms"][b])
         med_rms = float(r["rms"].median())
         lines += [
-            f"swept {args.n_envs} gains tracking the Split-S (min-snap RMS objective)",
+            f"swept {args.n_envs} gains tracking the saddle (min-snap RMS objective)",
             f"best RMS {best_rms * 100:.1f} cm (median {med_rms * 100:.1f} cm)",
             (
                 f"best pos_meas_std={float(r['pos_meas_std'][b]):.3f} "

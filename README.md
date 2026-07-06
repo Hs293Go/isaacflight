@@ -158,7 +158,7 @@ keep.
 | Sensor                 | `sensors`              | physics-rate (IMU/GPS/baro/mag) + render-rate (camera/lidar), update-at-rate, batch-capable                   |
 | Backend                | `backends`             | a **control source** — SITL · RL · manual — state+sensors → `Actuation`                                       |
 | Actuation              | `actuation`            | **rotors AND joints** (generalizes Pegasus's rotor-only `input_reference()`)                                  |
-| Plant                  | `plant`                | rotor command → body **wrench** (control allocation); reference `QuadrotorPlant`, motor model stays pluggable |
+| Airframe               | `quadrotor`, `motor`   | rotor command → per-rotor thrust via the pluggable `Motor` (+ yaw couple, optional `BodyDrag`); allocation lives in `PDController` |
 | Task                   | `task`, `tasks`        | obs / reward / termination / reset; one vehicle hosts many tasks (`HoverTask` is the reference)               |
 | Runner                 | `runners`              | drives the loop — **the two-runner split** below                                                              |
 
@@ -207,7 +207,7 @@ batch-native), on **Isaac Lab's `Articulation` + contrib plant**, so it spans
 ## Status
 
 The kernel contracts (ABCs), the batch-native `State`/`Actuation`, the
-battle-tested `conversions`, and the reference `QuadrotorPlant` + `HoverTask`
+battle-tested `conversions`, and the reference `Quadrotor` airframe + `HoverTask`
 are in — and the **first-class Isaac Lab layer is live and verified**:
 `lab.ArticulationVehicle` (batched `State` read + rotor-wrench / joint apply
 over the tensor API) and `lab.LabVectorizedEnv`, the kernel composed into a

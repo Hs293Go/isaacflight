@@ -53,8 +53,9 @@ story + open work is in `docs/HANDOFF.md`.
   - **kernel** (`isaacflight/*.py`): torch + ABCs, **imports without booting the sim**
     (no `isaaclab` at module load; Isaac types only under `TYPE_CHECKING`). Enforced by
     `tests/test_kernel.py::test_kernel_imports_without_isaac`. Contracts: `State` (+ frames),
-    `Vehicle`/`Sensor`/`Backend`/`Task`/`Runner` (ABCs), `Actuation`, `QuadrotorPlant`,
-    `PDController`, `HoverTask`, `RaceTask`, and the math libs `conversions` + `so3`.
+    `Vehicle`/`Sensor`/`Backend`/`Task`/`Runner` (ABCs), `Actuation`, the `Quadrotor`
+    airframe + pluggable `Motor`, `PDController`, `HoverTask`, `RaceTask`, and the math
+    libs `conversions` + `so3`.
     `Task` has `pre_step`/`post_step` lifecycle hooks (latch pre-physics state / cache the
     post-physics transition) so stateful tasks stay order-independent of the env callbacks.
   - **lab** (`isaacflight/lab/`): the concrete isaaclab impls — `ArticulationVehicle`
@@ -82,7 +83,8 @@ story + open work is in `docs/HANDOFF.md`.
 - **`PDController` is inertia-aware**: it commands an angular *acceleration* and converts to
   torque via the body inertia (+ gyroscopic term), so the gains are airframe-independent
   frequencies. Raw torque gains tuned for one craft blow up a lighter one — don't regress
-  this. `QuadrotorPlant.allocate` is the inverse mixer (wrench→per-rotor thrust) it uses.
+  this. Its inverse mixer (wrench→per-rotor thrust, `_mix3_inv`) is built from the
+  airframe geometry.
 - **The plant is the allocation only** — rotor command→thrust *motor model* is deliberately
   out of scope (pluggable; adopt Isaac Lab's contrib `Multirotor`/`Thruster`). Dynamics is
   commodity; the moat is the integration + the aerial-manipulator niche.
@@ -95,7 +97,7 @@ story + open work is in `docs/HANDOFF.md`.
     state*, it is a plant → banned in shipped code. If the output is an *estimate* (a
     filter) or a *command / allocation* (a controller), it is EXEMPT even when it uses a
     signature below. Exempt modules: `eskf.py`, `control.py` (so the ESKF's nominal-
-    quaternion propagation and `QuadrotorPlant.allocate`'s inverse mixer are fine).
+    quaternion propagation and `PDController`'s inverse mixer are fine).
   - **Grep signatures of a banned plant** (a violation OUTSIDE `tests/` and the exempt
     modules above):
     - `cross(omega, inertia * omega)` — Coriolis / centrifugal via the inertia tensor

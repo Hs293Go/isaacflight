@@ -2,7 +2,7 @@
 
 Before any policy is trained, isaacflight can fly a quadrotor the *classical* way: estimate the
 vehicle's state from noisy sensors, then close a geometric control loop to a setpoint. This is
-the stack that produces the `classical_nav` demo — a climb, a 1 m square, and a descent — and it's
+the stack that produces the `classical_nav` demo — tracking a closed min-snap saddle circuit — and it's
 the reference every RL policy is measured against.
 
 ```mermaid

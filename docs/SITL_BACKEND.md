@@ -47,7 +47,7 @@ backend** (drops Pegasus's per-rotor scaling entirely):
   `InstantMotor` (linear curve) or `LaggedMotor` (first-order spin-up lag + the OQCRL
   `i_rotor·dW` yaw reaction). Command convention: **action ∈ [-1,1]**, `0.5·(action+1)` =
   throttle ∈ [0,1]; `action=0` ≈ hover at TWR≈4.
-- `Quadrotor.step(action[-1,1], dt) → (force, torque)` body-FLU wrench — runs the motor,
+- `Quadrotor.thrusts(action[-1,1], dt) → (thrust, yaw)` force-at-links — runs the motor,
   allocates thrust to the wrench, folds the reaction into yaw. The env applies
   `Actuation(wrench=(force, torque))`.
 
@@ -57,11 +57,11 @@ backend** (drops Pegasus's per-rotor scaling entirely):
 2. **remaps PX4 `[0,1]` throttle → our `[-1,1]` action**: `action = 2·throttle − 1`,
 3. reorders PX4 motor index → our rotor-geometry index (a small permutation; PX4's airframe
    layout vs the SourceOne/betaflight geometry in `Quadrotor`),
-4. emits the normalized action; the airframe's **shared `Motor`/`Quadrotor.step`** turns it
+4. emits the normalized action; the airframe's **shared `Motor`/`Quadrotor.thrusts`** turns it
    into the wrench — the SITL and RL paths converge on ONE thrust model.
 
 So `Px4Backend.actuation()` returns the same normalized-action contract the RL policy emits;
-the `LockstepRunner` applies it through `Quadrotor.step` exactly like `_apply_action`. The
+the `LockstepRunner` applies it through `Quadrotor.thrusts` exactly like `_apply_action`. The
 `LaggedMotor`'s internal spin-up state is just part of the plant PX4 closes its loop around;
 the runner steps the motor once per HIL exchange.
 
@@ -97,7 +97,7 @@ then enters strict block-with-deadline lockstep (the runner quarantines the bloc
 
 ## Isaac-vehicle integration (`examples/sitl_hover.py`)
 PX4 flies the real Isaac PhysX drone over HIL. The loop runs end-to-end **live**: PX4's
-`HIL_ACTUATOR_CONTROLS` -> `Quadrotor.step` wrench -> PhysX -> genuine `Imu`/`LocalPosition`
+`HIL_ACTUATOR_CONTROLS` -> `Quadrotor.thrusts` force-at-links -> PhysX -> genuine `Imu`/`LocalPosition`
 -> HIL, gated by the lockstep; a command link (`udpin:14540`) arms + commands AUTO.TAKEOFF
 and PX4 ACKs. Real bugs the live run forced out, all fixed + committed:
 - **`SensorBits.BARO` was wrong** (`0b1101_0000_0000` = 3328, not 6656 — a dropped bit in the
