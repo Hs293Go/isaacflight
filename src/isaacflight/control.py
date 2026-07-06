@@ -201,6 +201,36 @@ class PDController(Backend):
             self._i[env_ids] = 0.0
 
     # ------------------------------------------------------------------ setpoint API
+    def set_reference(
+        self,
+        position: torch.Tensor | tuple[float, float, float],
+        velocity: torch.Tensor | tuple[float, float, float] | None = None,
+        acceleration: torch.Tensor | tuple[float, float, float] | None = None,
+        yaw: float | None = None,
+    ) -> None:
+        """Set the full tracking reference: position + feed-forward terms + yaw.
+
+        The per-step trajectory feed (what `classical_nav`/`classical_sweep` call each
+        control step). Each vector is (3,) shared or (num_envs, 3) per-env. An omitted
+        `velocity`/`acceleration` resets that feed-forward to zero (hold semantics --
+        no stale feed-forward outlives its trajectory); an omitted `yaw` keeps the
+        current yaw setpoint.
+        """
+        dev = self._sp_pos.device
+        self._sp_pos = torch.as_tensor(position, dtype=torch.float32, device=dev)
+        self._sp_vel = (
+            torch.zeros(3, device=dev)
+            if velocity is None
+            else torch.as_tensor(velocity, dtype=torch.float32, device=dev)
+        )
+        self._sp_acc = (
+            torch.zeros(3, device=dev)
+            if acceleration is None
+            else torch.as_tensor(acceleration, dtype=torch.float32, device=dev)
+        )
+        if yaw is not None:
+            self._sp_yaw = float(yaw)
+
     def set_position(self, position: tuple[float, float, float]) -> None:
         """Set the ENU position setpoint [m]."""
         self._sp_pos = torch.tensor(

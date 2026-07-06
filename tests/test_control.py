@@ -1,0 +1,162 @@
+"""PDController unit suite: pins the inertia-aware design CLAUDE.md says not to regress.
+
+Everything here is closed-form: hover equilibrium, torque linear in inertia (gains are
+frequencies, not raw torques), integrator band/clamp/reset, tilt-cap saturation,
+per-env batched gains, and the yaw-couple sign. No sim; a hand-built `State` drives
+the controller exactly as the vehicle bridge would.
+"""
+
+import math
+
+import pytest
+import torch
+
+from isaacflight import PDController, State
+
+_RX = (-0.1008, 0.1008, -0.1008, 0.1008)
+_RY = (-0.0766, -0.0766, 0.0766, 0.0766)
+_MASS = 0.472
+_INERTIA = (0.0025, 0.0025, 0.004)
+_DT = 0.01
+_G = 9.81
+_HOVER = (0.0, 0.0, 1.5)
+
+
+def _controller(**kw) -> PDController:
+    defaults = {
+        "rotor_x": _RX,
+        "rotor_y": _RY,
+        "mass": _MASS,
+        "dt": _DT,
+        "inertia": _INERTIA,
+        "position": _HOVER,
+    }
+    defaults.update(kw)
+    return PDController(**defaults)
+
+
+def _state(
+    n=2, pos=_HOVER, quat=(0.0, 0.0, 0.0, 1.0), vel=(0.0, 0.0, 0.0), omega=(0.0,) * 3
+) -> State:
+    return State(
+        position=torch.tensor(pos).expand(n, 3).clone(),
+        attitude=torch.tensor(quat).expand(n, 4).clone(),
+        linear_velocity=torch.tensor(vel).expand(n, 3).clone(),
+        angular_velocity=torch.tensor(omega).expand(n, 3).clone(),
+        linear_acceleration=torch.zeros(n, 3),
+    )
+
+
+def _act(ctl: PDController, state: State):
+    ctl.update_state(state)
+    return ctl.actuation()
+
+
+def test_actuation_before_update_state_raises():
+    with pytest.raises(RuntimeError, match="update_state"):
+        _controller().actuation()
+
+
+def test_hover_equilibrium_is_gravity_over_four_rotors():
+    """At the setpoint, at rest: each rotor lifts mg/4 and no torque is commanded."""
+    act = _act(_controller(), _state())
+    want = _MASS * _G / 4
+    assert torch.allclose(act.rotor_thrust, torch.full((2, 4), want), atol=1e-5)
+    assert torch.allclose(act.body_torque, torch.zeros(2, 3), atol=1e-6)
+
+
+def test_torque_is_linear_in_inertia_so_gains_are_frequencies():
+    """The don't-regress property: same gains command the same ANGULAR ACCELERATION.
+
+    Doubling the inertia must exactly double the corrective torque (at zero body
+    rate), i.e. the attitude gains are frequencies, portable across airframes -- the
+    light-racer-NaN fix.
+    """
+    # a small roll error keeps every rotor thrust positive (no clamp in the way)
+    tilt = (math.sin(0.025), 0.0, 0.0, math.cos(0.025))  # 0.05 rad about x, xyzw
+    s = _state(quat=tilt)
+    acts = [
+        _act(_controller(inertia=tuple(k * i for i in _INERTIA)), s)
+        for k in (1.0, 2.0, 3.0)
+    ]
+    d21 = acts[1].rotor_thrust - acts[0].rotor_thrust
+    d31 = acts[2].rotor_thrust - acts[0].rotor_thrust
+    assert d21.abs().max() > 1e-4  # the correction is actually present
+    assert torch.allclose(d31, 2.0 * d21, atol=1e-6)
+    assert torch.allclose(
+        acts[2].body_torque - acts[0].body_torque,
+        2.0 * (acts[1].body_torque - acts[0].body_torque),
+        atol=1e-6,
+    )
+
+
+def test_thrust_scales_with_mass():
+    """Gravity feed-forward comes from the mass, not from tuned gains."""
+    a1 = _act(_controller(mass=_MASS), _state())
+    a2 = _act(_controller(mass=2 * _MASS), _state())
+    assert torch.allclose(a2.rotor_thrust, 2.0 * a1.rotor_thrust, atol=1e-5)
+
+
+def test_integrator_clamps_and_zeroes_outside_band():
+    """The error integral saturates at i_limit and resets outside i_band."""
+    ctl = _controller(i_limit=0.05, i_band=0.3)
+    near = _state(pos=(0.0, 0.0, 1.4))  # 0.1 m low: inside the band
+    for _ in range(100):  # 100 steps * 0.1 m * 0.01 s = 0.1 m.s >> the 0.05 clamp
+        _act(ctl, near)
+    assert torch.allclose(ctl._i[:, 2], torch.full((2,), 0.05), atol=1e-6)
+    _act(ctl, _state(pos=(5.0, 0.0, 1.5)))  # far from the setpoint: band zeroes it
+    assert torch.allclose(ctl._i, torch.zeros(2, 3), atol=1e-9)
+
+
+def test_reset_clears_only_the_given_envs():
+    ctl = _controller()
+    for _ in range(10):
+        _act(ctl, _state(pos=(0.0, 0.0, 1.4)))
+    assert ctl._i[:, 2].min() > 0.0
+    ctl.reset(torch.tensor([0]))
+    assert ctl._i[0].abs().max() < 1e-12 and ctl._i[1, 2] > 0.0
+
+
+def test_tilt_cap_saturates_large_position_errors():
+    """Once capped, a 10 m and a 100 m error command the SAME (bounded) attitude."""
+    near_sat = _act(_controller(position=(10.0, 0.0, 1.5)), _state())
+    far_sat = _act(_controller(position=(100.0, 0.0, 1.5)), _state())
+    assert torch.allclose(near_sat.rotor_thrust, far_sat.rotor_thrust, atol=1e-5)
+    uncapped = [
+        _act(_controller(position=(d, 0.0, 1.5), tilt_limit=False), _state())
+        for d in (10.0, 100.0)
+    ]
+    assert not torch.allclose(
+        uncapped[0].rotor_thrust, uncapped[1].rotor_thrust, atol=1e-3
+    )
+
+
+def test_yaw_setpoint_commands_signed_yaw_couple():
+    """A positive (CCW, ENU) yaw reference yields a positive body-z torque."""
+    ctl = _controller()
+    ctl.set_reference(_HOVER, yaw=0.3)
+    assert _act(ctl, _state()).body_torque[:, 2].min() > 0.0
+    ctl.set_reference(_HOVER, yaw=-0.3)
+    assert _act(ctl, _state()).body_torque[:, 2].max() < 0.0
+
+
+def test_per_env_gain_batch_broadcasts():
+    """(num_envs, 3) gains sweep per-env: doubling kp_z doubles the correction."""
+    ctl = _controller(ki=(0.0, 0.0, 0.0))  # pure P so the correction is exactly kp*e
+    ctl.kp = torch.tensor([[6.0, 6.0, 8.0], [6.0, 6.0, 16.0]])
+    act = _act(ctl, _state(pos=(0.0, 0.0, 1.4)))  # pure vertical error: no tilt
+    hover = _MASS * _G / 4
+    dev = act.rotor_thrust.sum(dim=-1) - 4 * hover  # collective above hover
+    assert dev.min() > 0.0
+    assert torch.allclose(dev[1], 2.0 * dev[0], atol=1e-5)
+
+
+def test_set_reference_feed_forward_and_hold_semantics():
+    """Velocity feed-forward shows up in the collective; omitting it resets to hold."""
+    ctl = _controller()
+    ctl.set_reference(_HOVER, velocity=(0.0, 0.0, 0.5))
+    with_ff = _act(ctl, _state()).rotor_thrust.sum(dim=-1)
+    ctl.set_reference(_HOVER)  # no velocity: feed-forward must NOT linger
+    held = _act(ctl, _state()).rotor_thrust.sum(dim=-1)
+    assert (with_ff - held).min() > 1e-3
+    assert torch.allclose(held, torch.full((2,), 4 * _MASS * _G / 4), atol=1e-5)

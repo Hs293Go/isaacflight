@@ -108,9 +108,7 @@ class _SweepEnv(LabVectorizedEnv):
             self._eskf = eskf
         k = min(self._steps, self._ref_pos.shape[0] - 1)  # clamp at the last sample
         # all envs track the SAME reference r(t) -- shared setpoint + feed-forward
-        self._pd._sp_pos = self._ref_pos[k]
-        self._pd._sp_vel = self._ref_vel[k]
-        self._pd._sp_acc = self._ref_acc[k]
+        self._pd.set_reference(self._ref_pos[k], self._ref_vel[k], self._ref_acc[k])
         imu_m = self._imu.update(true, dt)
         eskf.predict(imu_m.accel, imu_m.gyro, dt)
         gps_m = self._gps.update(true, dt)

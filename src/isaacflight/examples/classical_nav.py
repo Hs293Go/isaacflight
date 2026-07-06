@@ -196,9 +196,8 @@ try:
             eskf.update_position(gps_m.position[0])
         if mag_m is not None:  # compass heading -> yaw observable (else drift)
             eskf.update_mag(mag_m.field[0], mag.field_enu)
-        ctl._sp_pos = ref_pos[k]  # per-step reference + feed-forward (trajectory track)
-        ctl._sp_vel = ref_vel[k]
-        ctl._sp_acc = ref_acc[k]
+        # per-step reference + feed-forward (trajectory track)
+        ctl.set_reference(ref_pos[k], ref_vel[k], ref_acc[k])
         ctl.update_state(eskf.state())
         veh.apply_actuation(ctl.actuation())
         veh.commit_step()  # latch v_k for the NEXT accel finite-diff (else IMU accel=0)
