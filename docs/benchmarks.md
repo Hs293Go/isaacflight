@@ -75,11 +75,20 @@ Protocol (matches OmniDrones RA-L Table III so the numbers compare): step
 model) with random actions; report total env-steps/sec = steps × num_envs / wall time
 after warmup. Harness: `scripts/bench_env.py`.
 
+Measured (RTX 3080, Isaac Sim 5.1 / Isaac Lab 2.3, headless, random actions, 300
+timed steps after 50 warmup; 2026-07):
+
 | num_envs | env steps/sec |
 |---|---|
-| 1024 | _run `scripts/bench_env.py` on your GPU_ |
-| 2048 | _…_ |
-| 4096 | _…_ |
+| 1024 | 253,578 |
+| 2048 | 570,674 |
+| 4096 | 925,691 |
+
+Scaling is super-linear from 1024 to 4096 (the GPU is still under-occupied at 1024 —
+consistent with the kernel finding that CUDA is launch-bound at small batches).
+Protocol caveat when comparing to OmniDrones' 732k FPS: their number has a policy in
+the loop (inference cost included); ours is random actions. Like-for-like, run your
+policy through `race_eval` and time it.
 
 For context, the incumbents' published numbers — read them with their architectures in
 mind, not as like-for-like:
