@@ -22,6 +22,7 @@ from isaacflight import conversions, so3
 from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
 from isaacflight.mavlink import geo_mag
+from isaacflight.sensors import Barometer, BarometerNoiseConfig
 
 if TYPE_CHECKING:
     from isaacflight.mavlink.hil import GeodeticHome, HilCodec
@@ -76,7 +77,13 @@ class Px4Backend(Backend):
         self._order = motor_order or tuple(range(n_rotors))
         self._dt = dt
         self._device = device
-        self._baro_noise = baro_noise
+        # The kernel Barometer owns the ISA model + MSL consistency (see its docstring)
+        self._baro = Barometer(
+            1,
+            device,
+            alt_ref_m=home.alt_m,
+            noise=BarometerNoiseConfig(pressure_std=baro_noise),
+        )
         self._mag_noise = mag_noise
         # WMM Earth field at home, world-ENU. EKF2 only fuses the mag (-> aligns yaw ->
         # lets the craft arm) if the measured strength + inclination match its internal
@@ -133,13 +140,10 @@ class Px4Backend(Backend):
         mag_flu = so3.quat_rotate(so3.quat_conjugate(att[None]), field[None])[0]
         mag = conversions.vec_flu_frd(mag_flu)
         mag_frd = (mag + torch.randn_like(mag) * self._mag_noise).tolist()
-        # Baro altitude is MSL (home alt + local up) so it AGREES with HIL_GPS -- a bare
-        # local `up` puts baro at ~0 m while GPS sits at home alt, and the EKF can't
-        # reconcile the offset ("height estimate not stable" -> arm denied).
-        baro_alt = self._home.alt_m + float(self._state.position[0][2])
-        abs_p = 1013.25 * (1.0 - 2.25577e-5 * baro_alt) ** 5.25588  # ISA below 11 km
-        abs_p += float(torch.randn(())) * self._baro_noise  # dither: avoid PX4 STALE
-        baro = (abs_p, baro_alt, 15.0)
+        # Baro: the kernel Barometer reports MSL (home alt + local up) so it AGREES
+        # with HIL_GPS, ISA pressure + dither (both lessons live in its docstrings).
+        bm = self._baro.update(self._state, self._dt)
+        baro = (float(bm.pressure_hpa[0]), float(bm.altitude_m[0]), bm.temperature_c)
 
         # HIL_GPS only on a FRESH fix (consume it): real GPS is ~10 Hz, and sending it
         # every 250 Hz step over-weights EKF2's position fusion -> a noisy velocity

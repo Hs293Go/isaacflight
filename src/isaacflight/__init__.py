@@ -22,6 +22,9 @@ from isaacflight.motor import InstantMotor, LaggedMotor, Motor
 from isaacflight.quadrotor import Quadrotor
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
 from isaacflight.sensors import (
+    Barometer,
+    BarometerMeasurement,
+    BarometerNoiseConfig,
     Imu,
     ImuMeasurement,
     ImuNoiseConfig,
@@ -41,6 +44,9 @@ from isaacflight.vehicle import Vehicle
 __all__ = [
     "Actuation",
     "Backend",
+    "Barometer",
+    "BarometerMeasurement",
+    "BarometerNoiseConfig",
     "Eskf",
     "EskfConfig",
     "HoverTask",

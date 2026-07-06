@@ -90,6 +90,15 @@ class MagnetometerMeasurement:
     field: torch.Tensor  # (..., 3) body-frame magnetic field [unit]
 
 
+@dataclass
+class BarometerMeasurement:
+    """Static-pressure reading + the MSL altitude it encodes (a HEIGHT reference)."""
+
+    pressure_hpa: torch.Tensor  # (...,) absolute pressure [hPa]
+    altitude_m: torch.Tensor  # (...,) MSL altitude [m]
+    temperature_c: float  # ambient temperature [degC] (ISA sea level)
+
+
 # ------------------------------------------------------------------------ noise model
 @dataclass
 class ImuNoiseConfig:
@@ -117,6 +126,17 @@ class MagnetometerNoiseConfig:
     """Magnetometer white-noise std (unit field); small -> a firm heading reference."""
 
     field_std: float = 0.01
+
+
+@dataclass
+class BarometerNoiseConfig:
+    """Barometer white-noise std [hPa].
+
+    Even a "clean" rig wants a small dither: a perfectly constant pressure reads as a
+    STUCK sensor to PX4's data validator, baro fusion never starts, and it never arms.
+    """
+
+    pressure_std: float = 0.005
 
 
 class _GaussMarkovNoise:
@@ -284,6 +304,51 @@ class LocalPosition(Sensor):
             noise = torch.randn(pos.shape, device=pos.device, generator=self._gen)
             pos += self._std * noise
         return LocalPositionMeasurement(position=pos)
+
+
+class Barometer(Sensor):
+    """ISA static pressure at MSL altitude = `alt_ref_m` (home) + local ENU up.
+
+    Reporting MSL rather than bare local `up` keeps the baro CONSISTENT with a
+    geodetic GPS -- a local-up baro sits ~home-altitude below the GPS fix and the
+    autopilot EKF cannot reconcile the offset ("height estimate not stable" -> arm
+    denied). The pressure model is the ISA troposphere (valid below 11 km).
+    """
+
+    sensor_type = "barometer"
+
+    def __init__(
+        self,
+        num_envs: int,
+        device: torch.device | str,
+        *,
+        alt_ref_m: float = 0.0,
+        update_rate: float = 0.0,
+        noise: BarometerNoiseConfig | None = None,
+        generator: torch.Generator | None = None,
+    ):
+        """Build the barometer; `alt_ref_m` is the MSL altitude of the ENU origin."""
+        super().__init__()
+        self._n = num_envs
+        self.update_rate = update_rate
+        self._device = torch.device(device)
+        self._alt_ref = float(alt_ref_m)
+        self._gen = generator
+        self._std = None if noise is None else float(noise.pressure_std)
+
+    def update(self, state: State, dt: float) -> BarometerMeasurement | None:
+        """ISA pressure (+ dither if configured); None if the rate has not elapsed."""
+        if not self._due(dt):
+            return None
+        alt = self._alt_ref + state.position[..., 2]
+        pressure = 1013.25 * (1.0 - 2.25577e-5 * alt) ** 5.25588  # ISA below 11 km
+        if self._std is not None:
+            pressure += self._std * torch.randn(
+                pressure.shape, device=pressure.device, generator=self._gen
+            )
+        return BarometerMeasurement(
+            pressure_hpa=pressure, altitude_m=alt, temperature_c=15.0
+        )
 
 
 class Magnetometer(Sensor):

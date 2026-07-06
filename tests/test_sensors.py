@@ -141,3 +141,22 @@ def test_partial_reset_preserves_the_shared_rate_clock():
     lp.reset()  # FULL reset rewinds the clock
     assert lp.update(_state(n=2), dt=0.01) is None
     assert lp.update(_state(n=2), dt=0.01) is not None
+
+
+def test_barometer_isa_pressure_tracks_msl_altitude():
+    """Sea level reads 1013.25 hPa; higher reads lower; MSL = home alt + local up."""
+    from isaacflight.sensors import Barometer, BarometerNoiseConfig
+
+    baro = Barometer(2, "cpu", alt_ref_m=488.0)  # e.g. Zurich home altitude
+    pos = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 100.0]])
+    m = baro.update(_state(pos=pos, n=2), dt=0.01)
+    assert torch.allclose(m.altitude_m, torch.tensor([488.0, 588.0]))
+    assert float(m.pressure_hpa[1]) < float(m.pressure_hpa[0]) < 1013.25
+    sea = Barometer(1, "cpu")  # alt_ref 0, craft on the ground
+    m0 = sea.update(_state(), dt=0.01)
+    assert abs(float(m0.pressure_hpa[0]) - 1013.25) < 1e-3
+    # dither: consecutive readings of a HELD craft differ (PX4 anti-STALE lesson)
+    noisy = Barometer(1, "cpu", noise=BarometerNoiseConfig(pressure_std=0.005))
+    a = noisy.update(_state(), dt=0.01).pressure_hpa
+    b = noisy.update(_state(), dt=0.01).pressure_hpa
+    assert float((a - b).abs()) > 0.0
