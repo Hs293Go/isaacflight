@@ -321,3 +321,30 @@ def test_figure8_track_matches_idr_geometry():
         _state_at((task.gate_positions[0] + 0.2 * task._gate_normal[0])[None])
     )
     assert bool(task._passed[0]) and int(task.target_gate[0]) == 1
+
+
+def test_airframe_usd_resolves_to_vendored_asset():
+    """Specs + assets ship INSIDE the package: no repo checkout or sibling needed."""
+    from pathlib import Path
+
+    import isaacflight
+    from isaacflight.airframe import load_airframe
+
+    pkg = Path(isaacflight.__file__).resolve().parent
+    for name in ("sourceone_racer", "iris"):
+        usd = Path(load_airframe(name).usd)
+        assert usd.is_absolute() and usd.exists(), f"{name}: missing USD {usd}"
+        assert pkg in usd.parents, f"{name}: USD not packaged: {usd}"
+
+
+def test_airframe_and_asset_errors_name_the_alternatives():
+    """A typo'd airframe/asset fails fast, listing what IS available."""
+    import pytest
+
+    from isaacflight.airframe import load_airframe
+    from isaacflight.assets import asset_path
+
+    with pytest.raises(FileNotFoundError, match="sourceone_racer"):
+        load_airframe("sourceone_race")  # typo'd name -> the known list names it
+    with pytest.raises(FileNotFoundError, match=r"racer\.usd"):
+        asset_path("racerr.usd")

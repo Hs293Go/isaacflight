@@ -4,8 +4,9 @@ A drone is DATA, not code: `conf/airframe/<name>.yaml` (USD + rotor geometry + m
 merged over the `AirframeCfg` schema in struct mode -- a typo'd key RAISES.
 `load_airframe` reads one; `build_quadrotor` turns it into the kernel `Quadrotor`. The
 USD lives in the spec too, so selecting an airframe swaps the WHOLE craft (geometry +
-mesh + inertia). The firmware distinction (betaflight vs PX4) is just the ordered fields
-here -- never a class.
+mesh + inertia). A bare `usd:` filename resolves to the vendored `isaacflight.assets`;
+an absolute path names a user-supplied craft. The firmware distinction (betaflight vs
+PX4) is just the ordered fields here -- never a class.
 
 Isaac-free (omegaconf + torch), so the kernel imports it without a sim boot; the USD is
 a path the vehicle/scene consumes, not loaded here.
@@ -18,11 +19,12 @@ from pathlib import Path
 
 from omegaconf import MISSING, OmegaConf
 
+from isaacflight.assets import asset_path
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor
 from isaacflight.quadrotor import Quadrotor
 
-# conf/airframe/ at the repo root (dev MWE); airframe.py is src/isaacflight/airframe.py.
-_CONF_DIR = Path(__file__).resolve().parents[2] / "conf" / "airframe"
+# Packaged next to this module so installed wheels and the repo checkout both work.
+_CONF_DIR = Path(__file__).resolve().parent / "conf" / "airframe"
 _GRAVITY = 9.81
 
 
@@ -50,12 +52,25 @@ class AirframeCfg:
 
 
 def load_airframe(name: str) -> AirframeCfg:
-    """Load `conf/airframe/<name>.yaml` over the `AirframeCfg` schema (struct)."""
+    """Load `conf/airframe/<name>.yaml` over the `AirframeCfg` schema (struct).
+
+    The spec's `usd` is resolved on load: a bare filename maps to the vendored
+    `isaacflight.assets`, and any path must exist -- a missing mesh fails HERE with
+    the airframe named, not as a cryptic USD error at sim boot.
+    """
     path = _CONF_DIR / f"{name}.yaml"
     if not path.exists():
-        raise FileNotFoundError(f"no airframe config '{name}': {path}")
+        known = ", ".join(sorted(p.stem for p in _CONF_DIR.glob("*.yaml")))
+        raise FileNotFoundError(f"no airframe config '{name}' (known: {known})")
     merged = OmegaConf.merge(OmegaConf.structured(AirframeCfg), OmegaConf.load(path))
-    return OmegaConf.to_object(merged)  # resolves interpolations + validates MISSING
+    cfg: AirframeCfg = OmegaConf.to_object(merged)  # resolves + validates MISSING
+    usd = Path(cfg.usd)
+    if not usd.is_absolute():
+        usd = asset_path(cfg.usd)
+    elif not usd.exists():
+        raise FileNotFoundError(f"airframe '{name}' names a missing USD: {usd}")
+    cfg.usd = str(usd)
+    return cfg
 
 
 def build_motor(

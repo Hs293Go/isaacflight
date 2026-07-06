@@ -22,13 +22,8 @@ from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
-_RACER_USD = str(
-    Path(__file__).resolve().parents[4]
-    / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
-)
-
 parser = argparse.ArgumentParser(description="PD trajectory tracking on ESKF state")
-parser.add_argument("--usd", default=_RACER_USD, help="free-flyer USD")
+parser.add_argument("--usd", default=None, help="free-flyer USD (default: vendored)")
 parser.add_argument("--out", default=None, help="verdict mirror (console-only default)")
 parser.add_argument("--dump", default=None, help="save ts/ref/true/err to .npz")
 AppLauncher.add_app_launcher_args(parser)
@@ -54,10 +49,13 @@ from isaacflight import (  # noqa: E402
     MagnetometerNoiseConfig,
     PDController,
 )
+from isaacflight.assets import asset_path  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.examples._trajectory import saddle  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402
+
+_USD = args.usd or str(asset_path("racer.usd"))
 
 _DT = 0.01
 _MAG_HZ = 50.0  # compass rate [Hz] -- realistic (not every 100 Hz step)
@@ -72,7 +70,7 @@ def _build_robot(spawn, spawn_vel) -> Articulation:
     """Spawn ground, light, and the free-flyer at r(0), moving at r'(0); return it."""
     cfg = ArticulationCfg(
         prim_path="/World/Robot",
-        spawn=sim_utils.UsdFileCfg(usd_path=args.usd),
+        spawn=sim_utils.UsdFileCfg(usd_path=_USD),
         init_state=ArticulationCfg.InitialStateCfg(
             pos=spawn, lin_vel=spawn_vel, joint_pos={}, joint_vel={}
         ),

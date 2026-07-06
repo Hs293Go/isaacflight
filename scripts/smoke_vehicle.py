@@ -18,16 +18,8 @@ from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
-# Borrowed from the isaac-drone-racing sibling for the bridge smoke; isaacflight will
-# vendor its own free-flyer asset later. The racer is a 0-DOF articulation (props are
-# fixed-joint links), so it stands in as a pure rigid free-flyer.
-_RACER_USD = str(
-    Path(__file__).resolve().parents[2]  # scripts/ -> isaacflight -> python-scripts
-    / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
-)
-
 parser = argparse.ArgumentParser(description="ArticulationVehicle boot-smoke")
-parser.add_argument("--usd", default=_RACER_USD, help="free-flyer USD")
+parser.add_argument("--usd", default=None, help="free-flyer USD (default: vendored)")
 parser.add_argument("--steps", type=int, default=60)
 parser.add_argument("--out", default="/tmp/isaacflight_smoke.txt")  # noqa: S108
 AppLauncher.add_app_launcher_args(parser)
@@ -42,18 +34,20 @@ from isaaclab.sim import SimulationCfg, SimulationContext  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import Actuation  # noqa: E402
+from isaacflight.assets import asset_path  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402, PLC2701
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 
 _DT = 0.01
 _G = 9.81
+_USD = args.usd or str(asset_path("racer.usd"))  # vendored free-flyer (0-DOF racer)
 
 
 def _build_robot() -> Articulation:
     """Spawn ground, light, and the free-flyer; return its Articulation."""
     cfg = ArticulationCfg(
         prim_path="/World/Robot",
-        spawn=sim_utils.UsdFileCfg(usd_path=args.usd),
+        spawn=sim_utils.UsdFileCfg(usd_path=_USD),
         init_state=ArticulationCfg.InitialStateCfg(
             pos=(0.0, 0.0, 1.5), joint_pos={}, joint_vel={}
         ),

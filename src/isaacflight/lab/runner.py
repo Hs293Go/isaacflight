@@ -19,8 +19,6 @@ lives only in the `LockstepRunner`.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from isaaclab.assets import Articulation, ArticulationCfg
 from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg
 from isaaclab.scene import InteractiveSceneCfg
@@ -31,14 +29,11 @@ import torch
 
 from isaacflight import Actuation
 from isaacflight.airframe import build_quadrotor, load_airframe
+from isaacflight.assets import asset_path
 from isaacflight.lab.vehicle import ArticulationVehicle
 from isaacflight.task import TaskFactory
 
-# Borrowed free-flyer asset (see scripts/smoke_vehicle.py); vendor our own later.
-_RACER_USD = str(
-    Path(__file__).resolve().parents[4]
-    / "isaac-drone-racing/src/isaacrace/assets/racer.usd"
-)
+_RACER_USD = str(asset_path("racer.usd"))
 
 
 @configclass
@@ -91,16 +86,22 @@ class LabVectorizedEnv(DirectRLEnv):
                     f"{type(self._task).__name__} must set OBS_DIM (obs vector width)"
                 )
             cfg.observation_space = obs_dim
-        super().__init__(cfg, render_mode, **kw)
-        dev = self.device
         # Data-driven airframe: conf/airframe/<name>.yaml -> USD (on the scene) +
         # geometry + motor; env.plant / env.max_thrust override the motor kind / thrust
         # (InstantMotor linear | LaggedMotor classical lag + dW). PhysX integrates.
+        # Loaded pre-super (Isaac-free) so the action width follows the rotor count.
         af = load_airframe(cfg.airframe)
         if cfg.plant:  # "linear" -> instant, "classical" -> lagged
+            if cfg.plant not in {"linear", "classical"}:
+                raise ValueError(
+                    f"unknown plant '{cfg.plant}' (use 'linear' | 'classical')"
+                )
             af.motor.kind = "lagged" if cfg.plant == "classical" else "instant"
         if cfg.max_thrust:  # a fixed override wins over a twr spec
             af.motor.max_thrust, af.motor.twr = cfg.max_thrust, None
+        cfg.action_space = len(af.rotor_x)  # one command per rotor, from the spec
+        super().__init__(cfg, render_mode, **kw)
+        dev = self.device
         mass = float(self._robot.root_physx_view.get_masses().sum(dim=-1)[0])
         self._quad = build_quadrotor(af, self.num_envs, dev, mass=mass)
         self._vehicle = ArticulationVehicle(
@@ -110,7 +111,7 @@ class LabVectorizedEnv(DirectRLEnv):
             body_name="body",
             rotor_xy=self._quad.rotor_offsets,  # assert link order == geometry order
         )
-        self._actions = torch.zeros((self.num_envs, 4), device=dev)
+        self._actions = torch.zeros((self.num_envs, cfg.action_space), device=dev)
 
     @property
     def task(self):
@@ -123,9 +124,8 @@ class LabVectorizedEnv(DirectRLEnv):
         ground = sim_utils.GroundPlaneCfg(color=None)  # keep the USD blue grid
         ground.func("/World/ground", ground)
         self.scene.clone_environments(copy_from_source=False)
-        sim_utils.DomeLightCfg(intensity=1500.0, color=(0.8, 0.85, 0.92)).func(
-            "/World/Light", sim_utils.DomeLightCfg(intensity=1500.0)
-        )
+        dome = sim_utils.DomeLightCfg(intensity=1500.0, color=(0.8, 0.85, 0.92))
+        dome.func("/World/Light", dome)  # spawn from the SAME cfg so color applies
 
     # ------------------------------------------------------------- step pipeline
     def _pre_physics_step(self, actions: torch.Tensor):

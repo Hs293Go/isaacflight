@@ -1,7 +1,7 @@
 # SourceOne 5-inch racer -- geometry from the isaac-drone-racing CAD (betaflight motor
 # layout). The RL racing airframe. rotor_x/y are the CAD arm offsets; the racer USD's
 # rotor links sit at the same positions (the rotor-order assert checks it on boot).
-usd: /home/hs293go/python-scripts/isaac-drone-racing/src/isaacrace/assets/racer.usd
+usd: racer.usd # vendored in isaacflight/assets (from isaac-drone-racing; see NOTICE.md)
 rotor_x: [-0.1008, 0.1008, -0.1008, 0.1008] # m, FLU forward
 rotor_y: [-0.0766, -0.0766, 0.0766, 0.0766] # m, FLU left
 yaw_signs: [-1, 1, 1, -1]
