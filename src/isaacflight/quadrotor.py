@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import torch
 
-from isaacflight.motor import Motor
+from isaacflight.motor import Motor, MotorDRConfig
 
 # Airframe geometry is DATA now (conf/airframe/*.yaml -> isaacflight.airframe).
 # This class stays a plain geometry + motor holder; specs build it via build_quadrotor.
@@ -103,6 +103,20 @@ class Quadrotor:
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset the motor state (a no-op for the stateless `InstantMotor`)."""
         self._motor.reset(env_ids)
+
+    def randomize(
+        self,
+        env_ids: torch.Tensor | None,
+        cfg: MotorDRConfig,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        """Resample the motor's per-env intrinsics (thrust / tau bands) at reset."""
+        self._motor.randomize(env_ids, cfg, generator)
+
+    @property
+    def intrinsics(self) -> torch.Tensor | None:
+        """The motor's (num_envs, k) DR scales, for a privileged/intrinsics obs."""
+        return self._motor.intrinsics
 
     @property
     def motor_state(self) -> torch.Tensor | None:

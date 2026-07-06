@@ -18,7 +18,7 @@ from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
 from isaacflight.control import PDController
 from isaacflight.eskf import Eskf, EskfConfig
-from isaacflight.motor import InstantMotor, LaggedMotor, Motor
+from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
 from isaacflight.quadrotor import BodyDrag, Quadrotor
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
 from isaacflight.sensors import (
@@ -64,6 +64,7 @@ __all__ = [
     "MagnetometerMeasurement",
     "MagnetometerNoiseConfig",
     "Motor",
+    "MotorDRConfig",
     "PDController",
     "Quadrotor",
     "RaceTask",

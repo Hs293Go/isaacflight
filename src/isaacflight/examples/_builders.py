@@ -78,6 +78,8 @@ def make_env_cfg(
     env_cfg.airframe = cfg.env.airframe  # conf/airframe/<name>.yaml
     env_cfg.plant = cfg.env.plant  # optional motor-kind override
     env_cfg.max_thrust = cfg.env.max_thrust  # optional max-thrust override
+    env_cfg.dr_max_thrust = cfg.env.dr_max_thrust  # per-env motor DR bands
+    env_cfg.dr_tau = cfg.env.dr_tau
     # The USD lives in the airframe spec -> set it BEFORE the scene is built (the runner
     # re-reads the spec for the geometry/motor once the mass is known post-spawn).
     env_cfg.robot.spawn.usd_path = load_airframe(cfg.env.airframe).usd

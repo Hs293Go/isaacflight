@@ -38,6 +38,8 @@ class EnvCfg:
     # airframe spec) so the value passes through _builders unchanged.
     plant: str = ""  # override motor: "" (spec) | "linear" | "classical"
     max_thrust: float = 0.0  # override the airframe's per-rotor max thrust [N] (0=spec)
+    dr_max_thrust: float = 0.0  # per-env motor-DR band (0 = off), e.g. 0.1 = +/-10%
+    dr_tau: float = 0.0  # per-env motor time-constant band (classical plant only)
 
 
 @dataclass

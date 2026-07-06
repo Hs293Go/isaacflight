@@ -104,7 +104,7 @@ def build_motor(
         )
     if cfg.kind != "instant":
         raise ValueError(f"unknown motor kind '{cfg.kind}' (use 'instant' | 'lagged')")
-    return InstantMotor(max_thrust)
+    return InstantMotor(max_thrust, num_envs, device)
 
 
 def build_quadrotor(

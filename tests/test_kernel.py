@@ -370,3 +370,47 @@ def test_body_drag_opposes_velocity_and_wires_through_the_spec():
     # the all-zeros default spec builds WITHOUT a drag model (no-op preserved)
     cfg.drag = DragCfg()
     assert not build_quadrotor(cfg, 1, "cpu").has_drag
+
+
+def test_motor_dr_randomizes_per_env_within_bands():
+    """randomize() resamples ONLY the given envs, inside the band; obs sees it."""
+    from isaacflight.motor import InstantMotor, LaggedMotor, MotorDRConfig
+
+    gen = torch.Generator().manual_seed(0)
+    m = LaggedMotor(4.6, num_envs=8, n_rotors=4, device="cpu")
+    nominal = m.step(torch.zeros(8, 4), dt=10.0)[0].clone()  # settled: w -> 0.5
+    m.reset()
+
+    cfg = MotorDRConfig(max_thrust=0.2, tau=0.3)
+    m.randomize(torch.arange(4), cfg, gen)  # envs 0-3 only
+    intr = m.intrinsics
+    assert intr.shape == (8, 2)
+    assert (intr[4:] - 1.0).abs().max() < 1e-12  # untouched envs stay nominal
+    assert (intr[:4, 0] - 1.0).abs().max() <= 0.2 + 1e-6
+    assert (intr[:4, 1] - 1.0).abs().max() <= 0.3 + 1e-6
+    assert (intr[:4] - 1.0).abs().max() > 1e-6  # actually resampled
+    scaled = m.step(torch.zeros(8, 4), dt=10.0)[0]
+    assert torch.allclose(scaled[:4], nominal[:4] * intr[:4, :1], atol=1e-5)
+    assert torch.allclose(scaled[4:], nominal[4:], atol=1e-5)
+
+    inst = InstantMotor(4.6, num_envs=2, device="cpu")
+    inst.randomize(None, MotorDRConfig(max_thrust=0.1), gen)
+    full = inst.step(torch.ones(2, 4), dt=0.01)[0]
+    assert torch.allclose(full, 4.6 * inst.intrinsics, atol=1e-5)
+
+    bare = InstantMotor(4.6)  # built without a batch: DR must refuse loudly
+    import pytest
+
+    with pytest.raises(ValueError, match="num_envs"):
+        bare.randomize(None, cfg)
+
+
+def test_motor_dr_tau_band_changes_lag_rate():
+    """A larger tau scale lags harder: less spin gained in one step."""
+    from isaacflight.motor import LaggedMotor, MotorDRConfig
+
+    m = LaggedMotor(4.6, num_envs=2, n_rotors=1, device="cpu")
+    m._tau_scale = torch.tensor([[1.0], [2.0]])  # env1: twice the time constant
+    _ = MotorDRConfig  # (scales set directly for a deterministic check)
+    thrust = m.step(torch.ones(2, 1), dt=0.01)[0]
+    assert float(thrust[1]) < float(thrust[0])  # slower env gained less thrust

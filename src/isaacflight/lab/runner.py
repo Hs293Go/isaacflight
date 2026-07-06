@@ -31,6 +31,7 @@ from isaacflight import Actuation, so3
 from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.assets import asset_path
 from isaacflight.lab.vehicle import ArticulationVehicle
+from isaacflight.motor import MotorDRConfig
 from isaacflight.task import TaskFactory
 
 _RACER_USD = str(asset_path("racer.usd"))
@@ -65,6 +66,10 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
     plant: str = ""  # override the airframe motor: "" (spec) | "linear" | "classical"
     max_thrust: float = 0.0  # override per-rotor max thrust [N] (0 = spec)
+    # Per-env motor DR (multiplicative uniform half-bands; 0 = off). Resampled at
+    # every episode reset, so each env flies a slightly different powertrain.
+    dr_max_thrust: float = 0.0  # e.g. 0.1 -> per-env KF in [0.9, 1.1] x nominal
+    dr_tau: float = 0.0  # motor time-constant band (classical plant only)
 
 
 class LabVectorizedEnv(DirectRLEnv):
@@ -112,6 +117,9 @@ class LabVectorizedEnv(DirectRLEnv):
             rotor_xy=self._quad.rotor_offsets,  # assert link order == geometry order
         )
         self._actions = torch.zeros((self.num_envs, cfg.action_space), device=dev)
+        self._dr = None
+        if cfg.dr_max_thrust or cfg.dr_tau:
+            self._dr = MotorDRConfig(max_thrust=cfg.dr_max_thrust, tau=cfg.dr_tau)
 
     @property
     def task(self):
@@ -171,6 +179,8 @@ class LabVectorizedEnv(DirectRLEnv):
         super()._reset_idx(env_ids)
         self._vehicle.reset(env_ids)
         self._quad.reset(env_ids)  # no-op for InstantMotor; resets the LaggedMotor
+        if self._dr is not None:  # resample this env's powertrain (motor DR)
+            self._quad.randomize(env_ids, self._dr)
         spawn = None  # task-less env (sweep) -> falls through to the env-default spawn
         if self._task is not None:
             self._task.reset(env_ids)

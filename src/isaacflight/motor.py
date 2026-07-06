@@ -15,16 +15,48 @@ yaw-signs); PhysX integrates the rotation. A `None` reaction means "no motor-acc
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 import torch
+
+
+@dataclass
+class MotorDRConfig:
+    """Per-env motor domain randomization: multiplicative uniform bands.
+
+    Each field is the half-width of a uniform band around the nominal value
+    (0.1 = +/-10%), resampled per env by `Motor.randomize` -- call it from the env
+    reset so every episode flies a slightly different powertrain (the OmniDrones-style
+    intrinsics DR). Zero (the default) leaves that parameter nominal.
+    """
+
+    max_thrust: float = 0.0  # thrust-coefficient band (KF)
+    tau: float = 0.0  # motor time-constant band (lagged motor only)
+
+
+def _uniform_band(
+    rows: int, band: float, device, generator: torch.Generator | None
+) -> torch.Tensor:
+    """(rows, 1) multiplicative scales, uniform in [1 - band, 1 + band]."""
+    u = torch.rand((rows, 1), device=device, generator=generator)
+    return 1.0 + band * (2.0 * u - 1.0)
 
 
 class Motor(ABC):
     """Base: per-rotor command [-1, 1] -> per-rotor thrust [N] (+ optional dW)."""
 
-    def __init__(self, max_thrust: float):
-        """Store the per-rotor thrust ceiling [N] (sets the airframe TWR)."""
+    def __init__(
+        self,
+        max_thrust: float,
+        num_envs: int | None = None,
+        device: torch.device | str = "cpu",
+    ):
+        """Store the thrust ceiling [N]; with `num_envs`, allocate the DR scales."""
         self.max_thrust = float(max_thrust)
+        self._num_envs = num_envs
+        self._thrust_scale: torch.Tensor | None = (
+            None if num_envs is None else torch.ones(num_envs, 1, device=device)
+        )
 
     @property
     def state(self) -> torch.Tensor | None:
@@ -41,8 +73,36 @@ class Motor(ABC):
         """Reset any per-rotor state (no-op for a stateless motor)."""
         _ = env_ids
 
+    def randomize(
+        self,
+        env_ids: torch.Tensor | None,
+        cfg: MotorDRConfig,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        """Resample this motor's per-env intrinsics inside `cfg`'s bands.
+
+        Call at episode reset (env_ids = the resetting envs; None = all). Needs the
+        batch size: build the motor with `num_envs` (build_motor does).
+        """
+        if self._thrust_scale is None:
+            raise ValueError("motor was built without num_envs; DR needs the batch")
+        if cfg.max_thrust:
+            idx = slice(None) if env_ids is None else env_ids
+            rows = self._num_envs if env_ids is None else len(env_ids)
+            dev = self._thrust_scale.device
+            self._thrust_scale[idx] = _uniform_band(
+                rows, cfg.max_thrust, dev, generator
+            )
+
+    @property
+    def intrinsics(self) -> torch.Tensor | None:
+        """(num_envs, k) current per-env DR scales (privileged obs); None without DR."""
+        return self._thrust_scale
+
     def to(self, device: torch.device | str) -> Motor:
         """Move any state to `device` (no-op for a stateless motor); returns self."""
+        if self._thrust_scale is not None:
+            self._thrust_scale = self._thrust_scale.to(device)
         return self
 
 
@@ -51,7 +111,10 @@ class InstantMotor(Motor):
 
     def step(self, action: torch.Tensor, dt: float) -> tuple[torch.Tensor, None]:
         """Linear curve: -1 -> 0, +1 -> max_thrust; the hover command is emergent."""
-        return (0.5 * (action + 1.0) * self.max_thrust).clamp(min=0.0), None
+        thrust = (0.5 * (action + 1.0) * self.max_thrust).clamp(min=0.0)
+        if self._thrust_scale is not None:
+            thrust *= self._thrust_scale  # per-env DR (ones until randomized)
+        return thrust, None
 
 
 class LaggedMotor(Motor):
@@ -91,10 +154,11 @@ class LaggedMotor(Motor):
                 the normalized dw into the physical reaction torque.
             i_rotor: rotor+prop polar inertia [kg*m^2] -- the dW reaction term.
         """
-        super().__init__(max_thrust)
+        super().__init__(max_thrust, num_envs, device)
         self._w = torch.full((num_envs, n_rotors), 0.5, device=device)
         self._tau_inc = float(tau_inc)
         self._tau_dec = float(tau_dec)
+        self._tau_scale = torch.ones(num_envs, 1, device=device)
         self._w_max = float(w_max)
         self._i_rotor = float(i_rotor)
 
@@ -104,9 +168,12 @@ class LaggedMotor(Motor):
         """Lag toward throttle, thrust = max_thrust*w**2, reaction = i_rotor*dW."""
         throttle = 0.5 * (action + 1.0)  # [-1, 1] -> [0, 1]
         tau = torch.where(throttle >= self._w, self._tau_inc, self._tau_dec)
+        tau *= self._tau_scale  # per-env DR (ones until randomized)
         d_w = (throttle - self._w) / tau  # normalized rate
         self._w = torch.clamp(self._w + dt * d_w, 0.0, 1.0)
         thrust = self.max_thrust * self._w**2
+        if self._thrust_scale is not None:
+            thrust *= self._thrust_scale  # per-env DR
         reaction = self._i_rotor * d_w * self._w_max  # i_rotor * dW [N*m], per rotor
         return thrust, reaction
 
@@ -115,9 +182,31 @@ class LaggedMotor(Motor):
         idx = slice(None) if env_ids is None else env_ids
         self._w[idx] = 0.5
 
+    def randomize(
+        self,
+        env_ids: torch.Tensor | None,
+        cfg: MotorDRConfig,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        """Resample thrust AND time-constant scales inside `cfg`'s bands."""
+        super().randomize(env_ids, cfg, generator)
+        if cfg.tau:
+            idx = slice(None) if env_ids is None else env_ids
+            rows = self._num_envs if env_ids is None else len(env_ids)
+            self._tau_scale[idx] = _uniform_band(
+                rows, cfg.tau, self._tau_scale.device, generator
+            )
+
+    @property
+    def intrinsics(self) -> torch.Tensor:
+        """(num_envs, 2): [thrust scale, tau scale] -- the privileged DR obs."""
+        return torch.cat([self._thrust_scale, self._tau_scale], dim=-1)
+
     def to(self, device: torch.device | str) -> LaggedMotor:
         """Move the motor state to `device`; returns self."""
+        super().to(device)
         self._w = self._w.to(device)
+        self._tau_scale = self._tau_scale.to(device)
         return self
 
     @property
