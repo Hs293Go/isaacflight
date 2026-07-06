@@ -16,16 +16,17 @@ control paradigms**:
 > [SimuLink parsim](https://www.mathworks.com/help/simulink/slref/parsim.html),
 > but made for isaacsim models or analytic plants written in Python
 
-![classical gain-sweep landscape](docs/media/sweep.png)
+![16 drones flying a closed 3D saddle circuit in parallel, coloured by tracking RMS](docs/media/saddle.gif)
 
-`classical_sweep` flies **4096 `(ESKF, PD)` gain vectors at once** through
-`classical_nav`'s exact mission on the GPU articulation plant — every drone a
-different tuning — and the argmin is a gain set that **transfers back** to the
-single-drone mission rather than overfitting a proxy schedule. 2012/4096 tunings
-flew all five waypoints; the optimum pairs a stiff `kp` with a responsive-`R`
-estimate. **PhysX is the plant** — no analytic twin, no per-step online solve.
-This is the payoff of a batch-aware ESKF: a GPU parameter sweep for _classical_
-estimation + control, not just RL. →
+`classical_sweep` examines **4096 vectors consisting of ESKF and PD controller
+gains at once**. Every drone tracks the same min-snap **saddle circuit** -- a
+closed 3D racing lap of two Split-S half-loops -- on the GPU articulation plant,
+scored by how tightly it follows the reference
+(position-error RMS). The best parameters are transferred straight back to the
+single-drone `classical_nav` demo, showing that with a stiff `kp` and a
+responsive-`R` estimate, the **best tuning hugs the circuit to ~9 cm RMS**. We demonstrate that when we rewrite classical estimators and controllers
+in **torch-native, batch-aware** form, we can **sweep the entire parameter space
+on a single GPU** and find the best parameters in minutes. See:
 `src/isaacflight/examples/classical_{sweep,nav}.py`
 
 ### 2 · Train RL policies in parallel
