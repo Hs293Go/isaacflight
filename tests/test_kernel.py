@@ -56,13 +56,6 @@ def test_euler_quat_round_trip():
     assert torch.allclose(e, e2, atol=1e-5)
 
 
-def test_quat_rotate_identity():
-    """Rotating by the identity quaternion [0,0,0,1] is a no-op."""
-    v = torch.randn(4, 3)
-    q = torch.tensor([0.0, 0.0, 0.0, 1.0]).expand(4, 4)
-    assert torch.allclose(conversions.quat_rotate_xyzw(q, v), v, atol=1e-6)
-
-
 def test_state_ned_accessors():
     """ENU (1,2,3) -> NED (2,1,-3); ENU-identity body -> NED yaw +pi/2 (East)."""
     state = State(

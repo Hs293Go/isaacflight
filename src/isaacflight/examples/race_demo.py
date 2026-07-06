@@ -17,7 +17,6 @@ trained with ``task=race`` (see `race_train`). Example:
 
 import argparse
 import math
-from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
@@ -43,7 +42,10 @@ from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa: E402
-from isaacflight.examples._config import load_run_cfg, log_dir_for  # noqa: E402
+from isaacflight.examples._config import (  # noqa: E402
+    load_run_cfg,
+    resolve_checkpoint,
+)
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 
 
@@ -107,14 +109,6 @@ class RaceShowcaseEnv(LabVectorizedEnv):
                     cx.AddScaleOp().Set(Gf.Vec3d(*half))
 
 
-def _latest_ckpt(log_dir: Path) -> Path:
-    """Newest model_*.pt under log_dir (by iteration index)."""
-    cks = sorted(log_dir.glob("model_*.pt"), key=lambda p: int(p.stem.split("_")[1]))
-    if not cks:
-        raise FileNotFoundError(f"no model_*.pt under {log_dir} (train task=race)")
-    return cks[-1]
-
-
 try:
     # Force the racing task (the gate frames are the RaceTask diamond) and default the
     # run to a race checkpoint unless the caller pointed run_name elsewhere.
@@ -122,11 +116,7 @@ try:
         overrides.append("run_name=race")
     overrides = [o for o in overrides if not o.startswith("task=")] + ["task=race"]
     cfg = load_run_cfg(overrides)
-    ckpt = (
-        Path(cfg.play.checkpoint)
-        if cfg.play.checkpoint
-        else _latest_ckpt(log_dir_for(cfg))
-    )
+    ckpt = resolve_checkpoint(cfg)
 
     env_cfg = make_env_cfg(
         cfg, num_envs=args.envs, seed=cfg.play.seed, device=args.device

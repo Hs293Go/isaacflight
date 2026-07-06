@@ -4,9 +4,15 @@ torch-native and batch-aware (..., 3/4). Isaac Lab returns torch tensors through
 the kernel speaks torch — there is no NumPy backend and no dispatch. NED appears only at
 the autopilot/SITL boundary. (The NumPy analytic twin that motivated a dual backend in
 isaac-drone-racing lives in the `isaacrace` MWE, not here — see README.)
+
+The euler/rotate helpers delegate to `so3` — the two were verified to be the SAME
+convention to machine epsilon (scipy extrinsic-'xyz' ≡ intrinsic aerospace ZYX), so one
+implementation serves both names and the pair cannot drift apart.
 """
 
 import torch
+
+from isaacflight.so3 import euler_to_quat, quat_to_euler
 
 SQRT_1_2 = 0.70710678118654757
 
@@ -53,39 +59,16 @@ def quat_wxyz_to_xyzw(q: torch.Tensor) -> torch.Tensor:
 
 
 def quat_xyzw_to_euler_xyz(q: torch.Tensor) -> torch.Tensor:
-    """Intrinsic XYZ (roll, pitch, yaw) from an (x, y, z, w) quat.
+    """Intrinsic XYZ (roll, pitch, yaw) from an (x, y, z, w) quat; matches scipy 'xyz'.
 
-    This function matches scipy 'xyz'
+    Delegates to `so3.quat_to_euler` (same convention, one implementation).
     """
-    x, y, z, w = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
-    roll = torch.atan2(2.0 * (x * w + y * z), 1.0 - 2.0 * (x * x + y * y))
-    pitch = torch.asin(torch.clamp(2.0 * (y * w - x * z), -1.0, 1.0))
-    yaw = torch.atan2(2.0 * (z * w + x * y), 1.0 - 2.0 * (y * y + z * z))
-    return torch.stack([roll, pitch, yaw], dim=-1)
+    return quat_to_euler(q)
 
 
 def euler_xyz_to_quat_xyzw(e: torch.Tensor) -> torch.Tensor:
-    """Inverse of quat_xyzw_to_euler_xyz; matches scipy from_euler('xyz').as_quat()."""
-    r, p, y = e[..., 0] * 0.5, e[..., 1] * 0.5, e[..., 2] * 0.5
-    cr, sr = torch.cos(r), torch.sin(r)
-    cp, sp = torch.cos(p), torch.sin(p)
-    cy, sy = torch.cos(y), torch.sin(y)
-    return torch.stack(
-        [
-            sr * cp * cy - cr * sp * sy,
-            cr * sp * cy + sr * cp * sy,
-            cr * cp * sy - sr * sp * cy,
-            cr * cp * cy + sr * sp * sy,
-        ],
-        dim=-1,
-    )
+    """Inverse of quat_xyzw_to_euler_xyz; matches scipy from_euler('xyz').as_quat().
 
-
-def quat_rotate_xyzw(q: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """Rotate vector v by quaternion q=(x, y, z, w). Batch-aware (..., 3/4).
-
-    This function is equivalent to v' = R(q) v
+    Delegates to `so3.euler_to_quat` (same convention, one implementation).
     """
-    qv, qw = q[..., :3], q[..., 3:4]
-    t = 2.0 * torch.cross(qv, v, dim=-1)
-    return v + qw * t + torch.cross(qv, t, dim=-1)
+    return euler_to_quat(e)

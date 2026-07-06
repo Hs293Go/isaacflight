@@ -98,3 +98,18 @@ def log_dir_for(cfg: DictConfig) -> Path:
     """
     root = Path(cfg.log_root) if cfg.log_root else Path.cwd() / "train_out"
     return root / cfg.run_name
+
+
+def resolve_checkpoint(cfg: DictConfig) -> Path:
+    """The rollout checkpoint: `play.checkpoint` if set, else the newest model_*.pt.
+
+    "Newest" is by training-iteration index in the run's log dir (model_150.pt beats
+    model_99.pt), shared by every eval/demo script.
+    """
+    if cfg.play.checkpoint:
+        return Path(cfg.play.checkpoint)
+    log_dir = log_dir_for(cfg)
+    cks = sorted(log_dir.glob("model_*.pt"), key=lambda p: int(p.stem.split("_")[1]))
+    if not cks:
+        raise FileNotFoundError(f"no model_*.pt under {log_dir} (train this run first)")
+    return cks[-1]
