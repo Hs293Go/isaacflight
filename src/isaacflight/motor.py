@@ -14,10 +14,12 @@ yaw-signs); PhysX integrates the rotation. A `None` reaction means "no motor-acc
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
+
 import torch
 
 
-class Motor:
+class Motor(ABC):
     """Base: per-rotor command [-1, 1] -> per-rotor thrust [N] (+ optional dW)."""
 
     def __init__(self, max_thrust: float):
@@ -29,14 +31,15 @@ class Motor:
         """Per-rotor motor state for the obs ([-1, 1]); None for a stateless motor."""
         return None
 
+    @abstractmethod
     def step(
         self, action: torch.Tensor, dt: float
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Command (..., n) -> (per-rotor thrust [N], yaw reaction [N*m] | None)."""
-        raise NotImplementedError
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset any per-rotor state (no-op for a stateless motor)."""
+        _ = env_ids
 
     def to(self, device: torch.device | str) -> Motor:
         """Move any state to `device` (no-op for a stateless motor); returns self."""

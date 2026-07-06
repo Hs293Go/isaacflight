@@ -176,16 +176,7 @@ class Eskf:
         r_meas = (self._pos_std**2)[:, None, None] * torch.eye(3, device=self._dev)
 
         innovation = position - self.p  # (N, 3)
-        s = h @ self.P @ h.mT + r_meas
-        s += 1e-6 * torch.eye(3, device=self._dev)  # jitter -> stays invertible
-        gain = self.P @ h.mT @ torch.linalg.inv(s)  # (N, 15, 3)
-        dx = torch.einsum("nij,nj->ni", gain, innovation)  # (N, 15)
-        self._inject(dx)
-        ikh = torch.eye(_TANGENT, device=self._dev) - gain @ h
-        # Joseph form: keeps P symmetric positive-definite in float32 (the plain (I-KH)P
-        # loses PD, then the next innovation-cov inverse goes singular).
-        self.P = ikh @ self.P @ ikh.mT + gain @ r_meas @ gain.mT
-        self.P = 0.5 * (self.P + self.P.mT)  # keep symmetric
+        self._correct(h, r_meas, innovation)
 
     def update_mag(self, field_body: torch.Tensor, field_world: torch.Tensor) -> None:
         """Correct HEADING (yaw only) from a body field vs its world-ENU reference.
@@ -211,15 +202,26 @@ class Eskf:
         h = torch.zeros(self._n, 1, _TANGENT, device=self._dev)
         h[:, 0, 3:6] = r[:, 2, :]  # d(heading)/d(att err): world-up row of R
         r_meas = (self._mag_std**2).reshape(self._n, 1, 1)
+        self._correct(h, r_meas, innovation[:, None])
 
+    def _correct(
+        self, h: torch.Tensor, r_meas: torch.Tensor, innovation: torch.Tensor
+    ) -> None:
+        """One Kalman correction: gain, inject, Joseph-form covariance update.
+
+        `h` is the (N, m, 15) measurement Jacobian, `r_meas` the (N, m, m) measurement
+        noise, `innovation` the (N, m) residual. Joseph form keeps P symmetric
+        positive-definite in float32 (the plain (I-KH)P loses PD, then the next
+        innovation-cov inverse goes singular); the jitter keeps the innovation
+        covariance invertible across a wide gain sweep.
+        """
+        m = h.shape[1]
         s = h @ self.P @ h.mT + r_meas
-        s += 1e-6  # jitter -> stays invertible across a wide gain sweep
-        gain = self.P @ h.mT @ torch.linalg.inv(s)  # (N, 15, 1)
-        dx = gain.squeeze(-1) * innovation[:, None]  # (N, 15)
+        s += 1e-6 * torch.eye(m, device=self._dev)  # jitter -> stays invertible
+        gain = self.P @ h.mT @ torch.linalg.inv(s)  # (N, 15, m)
+        dx = torch.einsum("nij,nj->ni", gain, innovation)  # (N, 15)
         self._inject(dx)
         ikh = torch.eye(_TANGENT, device=self._dev) - gain @ h
-        # Joseph form: keeps P symmetric positive-definite in float32 (the plain (I-KH)P
-        # loses PD, then the next innovation-cov inverse goes singular).
         self.P = ikh @ self.P @ ikh.mT + gain @ r_meas @ gain.mT
         self.P = 0.5 * (self.P + self.P.mT)  # keep symmetric
 

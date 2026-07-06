@@ -57,9 +57,14 @@ class Sensor(ABC):
         """Return a new (batched) measurement, or None if the rate has not elapsed."""
 
     def reset(self, env_ids: Any = None) -> None:
-        """Reset internal accumulators for the given envs."""
-        _ = env_ids
-        self._elapsed = 0.0
+        """Reset internal accumulators for the given envs.
+
+        The rate clock is batch-shared by design (the vectorized runner steps every
+        env together), so only a FULL reset (`env_ids=None`) rewinds it -- a per-env
+        reset must not perturb the emission timing of the envs still running.
+        """
+        if env_ids is None:
+            self._elapsed = 0.0
 
 
 # --------------------------------------------------------------------- measurements

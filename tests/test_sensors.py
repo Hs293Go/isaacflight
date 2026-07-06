@@ -115,3 +115,29 @@ def test_local_position_update_does_not_mutate_state():
     m = gps.update(st, dt=0.01)
     assert not torch.equal(m.position, before)  # the measurement IS noisy
     assert torch.equal(st.position, before)  # ...but the input State is untouched
+
+
+def test_magnetometer_reads_field_in_body_frame():
+    """Identity body reads the world field; a yawed body sees it rotate -- heading."""
+    from isaacflight.sensors import Magnetometer
+
+    mag = Magnetometer(1, "cpu")  # default field: unit (0, 0.707, -0.707) ENU
+    ident = mag.update(_state(), dt=0.01)
+    assert torch.allclose(ident.field[0], mag.field_enu, atol=1e-6)
+    # body yawed +90 deg: world-North lands on the body x-axis
+    q = torch.tensor([[0.0, 0.0, 0.7071068, 0.7071068]])
+    yawed = mag.update(_state(att=q), dt=0.01)
+    want = torch.tensor([0.7071068, 0.0, -0.7071068])
+    assert torch.allclose(yawed.field[0], want, atol=1e-6)
+
+
+def test_partial_reset_preserves_the_shared_rate_clock():
+    """Resetting SOME envs must not rewind the batch-shared emission clock."""
+    lp = LocalPosition(2, "cpu", update_rate=50.0)  # period 0.02 at dt 0.01
+    assert lp.update(_state(n=2), dt=0.01) is None  # half a period elapsed
+    lp.reset(env_ids=torch.tensor([0]))  # per-env reset: clock untouched
+    assert lp.update(_state(n=2), dt=0.01) is not None  # full period -> emits
+    assert lp.update(_state(n=2), dt=0.01) is None
+    lp.reset()  # FULL reset rewinds the clock
+    assert lp.update(_state(n=2), dt=0.01) is None
+    assert lp.update(_state(n=2), dt=0.01) is not None

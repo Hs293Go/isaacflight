@@ -20,6 +20,7 @@ import torch
 
 from isaacflight import conversions, so3
 from isaacflight.actuation import Actuation
+from isaacflight.backends import Backend
 from isaacflight.mavlink import geo_mag
 
 if TYPE_CHECKING:
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     from isaacflight.state import State
 
 
-class Px4Backend:
+class Px4Backend(Backend):
     """Kernel `Backend` driving a vehicle from PX4 over HIL lockstep (single env)."""
 
     def __init__(

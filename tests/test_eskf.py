@@ -103,3 +103,24 @@ def test_per_env_config_sweeps_gains():
     err_tight = float(torch.linalg.norm(est[0] - fix[0]))
     err_loose = float(torch.linalg.norm(est[1] - fix[1]))
     assert err_tight < err_loose  # tight R trusts the fix -> corrects harder
+
+
+def test_mag_update_corrects_heading_only():
+    """A compass residual pulls yaw to the truth and leaves roll/pitch alone."""
+    import math
+
+    from isaacflight import so3
+    from isaacflight.sensors import Magnetometer
+
+    psi = 0.3  # true heading; the filter starts at yaw 0 (a 0.3 rad heading error)
+    q_true = torch.tensor([[0.0, 0.0, math.sin(psi / 2), math.cos(psi / 2)]])
+    mag = Magnetometer(1, "cpu")
+    # what a compass on the TRUE (yawed) body reads, noiseless
+    field_body = so3.quat_rotate(so3.quat_conjugate(q_true), mag.field_enu.expand(1, 3))
+
+    eskf = Eskf(position=torch.zeros(1, 3), attitude=_IDENT.expand(1, 4), device="cpu")
+    for _ in range(50):
+        eskf.update_mag(field_body, mag.field_enu)
+    rpy = so3.quat_to_euler(eskf.q)[0]
+    assert abs(float(rpy[2]) - psi) < 0.02  # yaw converged to the truth
+    assert float(rpy[:2].abs().max()) < 1e-3  # roll/pitch untouched (yaw-only fusion)

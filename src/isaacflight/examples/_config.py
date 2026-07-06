@@ -34,8 +34,10 @@ class EnvCfg:
     collide_crash: bool = False  # race: gates are kill-planes (IDR parity)
     track: str = "diamond"  # race course: "diamond" (4-gate) | "figure8" (IDR, 8)
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
-    plant: str | None = None  # override motor: None | "linear" | "classical"
-    max_thrust: float | None = None  # override the airframe's per-rotor max thrust [N]
+    # The overrides use the SAME sentinels as LabVectorizedEnvCfg ("" / 0.0 = keep the
+    # airframe spec) so the value passes through _builders unchanged.
+    plant: str = ""  # override motor: "" (spec) | "linear" | "classical"
+    max_thrust: float = 0.0  # override the airframe's per-rotor max thrust [N] (0=spec)
 
 
 @dataclass
@@ -59,7 +61,6 @@ class PlayCfg:
     steps: int = 400
     seed: int = 7
     checkpoint: str | None = None  # explicit .pt; None -> latest in the run's log dir
-    held_tol: float = 0.5  # held verdict: mean distance below this [m]
 
 
 @dataclass
@@ -89,10 +90,11 @@ def load_run_cfg(overrides: list[str]) -> DictConfig:
 
 
 def log_dir_for(cfg: DictConfig) -> Path:
-    """Run log/checkpoint dir: cfg.log_root (or <repo>/train_out) / run_name."""
-    root = (
-        Path(cfg.log_root)
-        if cfg.log_root
-        else Path(__file__).resolve().parents[3] / "train_out"
-    )
+    """Run log/checkpoint dir: cfg.log_root (or ./train_out) / run_name.
+
+    The default is cwd-relative (not package-relative) so an installed wheel does not
+    try to write into site-packages; running from the repo root lands in the usual
+    <repo>/train_out.
+    """
+    root = Path(cfg.log_root) if cfg.log_root else Path.cwd() / "train_out"
     return root / cfg.run_name
