@@ -341,3 +341,32 @@ def test_airframe_and_asset_errors_name_the_alternatives():
         load_airframe("sourceone_race")  # typo'd name -> the known list names it
     with pytest.raises(FileNotFoundError, match=r"racer\.usd"):
         asset_path("racerr.usd")
+
+
+def test_body_drag_opposes_velocity_and_wires_through_the_spec():
+    """Drag is zero at rest, opposes v per-axis, and builds from the airframe spec."""
+    from isaacflight.airframe import AirframeCfg, DragCfg, MotorCfg, build_quadrotor
+    from isaacflight.quadrotor import BodyDrag
+
+    drag = BodyDrag(linear=(0.3, 0.3, 0.4), quadratic=(0.02, 0.02, 0.0))
+    assert torch.allclose(drag.force(torch.zeros(2, 3)), torch.zeros(2, 3))
+    v = torch.tensor([[2.0, -1.0, 0.5]])
+    f = drag.force(v)
+    assert (f * v <= 0).all()  # every component opposes the motion
+    want_x = -(0.3 + 0.02 * 2.0) * 2.0  # -(c1 + c2*|v|) * v, x-axis
+    assert abs(float(f[0, 0]) - want_x) < 1e-6
+
+    cfg = AirframeCfg(
+        usd="racer.usd",
+        rotor_x=[-0.1, 0.1, -0.1, 0.1],
+        rotor_y=[-0.08, -0.08, 0.08, 0.08],
+        yaw_signs=[-1.0, 1.0, 1.0, -1.0],
+        motor=MotorCfg(max_thrust=4.6),
+        drag=DragCfg(linear=[0.3, 0.3, 0.4]),
+    )
+    quad = build_quadrotor(cfg, num_envs=1, device="cpu")
+    assert quad.has_drag
+    assert (quad.drag_force(v) * v <= 0).all()
+    # the all-zeros default spec builds WITHOUT a drag model (no-op preserved)
+    cfg.drag = DragCfg()
+    assert not build_quadrotor(cfg, 1, "cpu").has_drag

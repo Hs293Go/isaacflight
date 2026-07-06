@@ -27,7 +27,7 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 import torch
 
-from isaacflight import Actuation
+from isaacflight import Actuation, so3
 from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.assets import asset_path
 from isaacflight.lab.vehicle import ArticulationVehicle
@@ -140,8 +140,17 @@ class LabVectorizedEnv(DirectRLEnv):
         thrust, yaw = self._quad.thrusts(self._actions, self.cfg.sim.dt)
         body_torque = torch.zeros((self.num_envs, 3), device=thrust.device)
         body_torque[:, 2] = yaw
+        body_force = None
+        if self._quad.has_drag:  # airframe body drag, at the base COM (a force model)
+            s = self._vehicle.read_state()
+            vel_body = so3.quat_rotate(
+                so3.quat_conjugate(s.attitude), s.linear_velocity
+            )
+            body_force = self._quad.drag_force(vel_body)
         self._vehicle.apply_actuation(
-            Actuation(rotor_thrust=thrust, body_torque=body_torque)
+            Actuation(
+                rotor_thrust=thrust, body_force=body_force, body_torque=body_torque
+            )
         )
 
     def _get_observations(self) -> dict:

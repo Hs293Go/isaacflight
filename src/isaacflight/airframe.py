@@ -21,7 +21,7 @@ from omegaconf import MISSING, OmegaConf
 
 from isaacflight.assets import asset_path
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor
-from isaacflight.quadrotor import Quadrotor
+from isaacflight.quadrotor import BodyDrag, Quadrotor
 
 # Packaged next to this module so installed wheels and the repo checkout both work.
 _CONF_DIR = Path(__file__).resolve().parent / "conf" / "airframe"
@@ -40,8 +40,16 @@ class MotorCfg:
 
 
 @dataclass
+class DragCfg:
+    """Diagonal body-FLU drag coefficients (zeros = no drag force applied)."""
+
+    linear: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])  # N/(m/s)
+    quadratic: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])  # N/(m/s)^2
+
+
+@dataclass
 class AirframeCfg:
-    """A drone spec: USD + rotor geometry (the canonical order) + the motor model."""
+    """A drone spec: USD + rotor geometry (the canonical order) + motor + drag."""
 
     usd: str = MISSING  # multirotor USD; its rotor links are resolved by name (rotor.*)
     rotor_x: list[float] = MISSING  # (n,) body-FLU forward rotor offsets [m]
@@ -49,6 +57,7 @@ class AirframeCfg:
     yaw_signs: list[float] = MISSING  # (n,) per-rotor spin sign in FRD-z (+1/-1)
     kappa: float = 0.0157  # drag-to-thrust ratio cq/ct (steady yaw per unit thrust)
     motor: MotorCfg = field(default_factory=MotorCfg)
+    drag: DragCfg = field(default_factory=DragCfg)
 
 
 def load_airframe(name: str) -> AirframeCfg:
@@ -101,9 +110,12 @@ def build_motor(
 def build_quadrotor(
     cfg: AirframeCfg, num_envs: int, device, mass: float | None = None
 ) -> Quadrotor:
-    """Data-driven `Quadrotor`: rotor geometry + a `Motor`, both from the spec."""
+    """Data-driven `Quadrotor`: rotor geometry + `Motor` (+ drag), all from the spec."""
     motor = build_motor(
         cfg.motor, num_envs, device, mass=mass, n_rotors=len(cfg.rotor_x)
     )
-    quad = Quadrotor(cfg.rotor_x, cfg.rotor_y, cfg.yaw_signs, cfg.kappa, motor)
+    drag = None
+    if any(cfg.drag.linear) or any(cfg.drag.quadratic):
+        drag = BodyDrag(tuple(cfg.drag.linear), tuple(cfg.drag.quadratic))
+    quad = Quadrotor(cfg.rotor_x, cfg.rotor_y, cfg.yaw_signs, cfg.kappa, motor, drag)
     return quad.to(device)

@@ -19,7 +19,7 @@ from isaacflight.backends import Backend
 from isaacflight.control import PDController
 from isaacflight.eskf import Eskf, EskfConfig
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor
-from isaacflight.quadrotor import Quadrotor
+from isaacflight.quadrotor import BodyDrag, Quadrotor
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
 from isaacflight.sensors import (
     Barometer,
@@ -47,6 +47,7 @@ __all__ = [
     "Barometer",
     "BarometerMeasurement",
     "BarometerNoiseConfig",
+    "BodyDrag",
     "Eskf",
     "EskfConfig",
     "HoverTask",
