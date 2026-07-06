@@ -151,6 +151,83 @@ def test_race_task_off_window_crossing_not_fatal_by_default():
     assert bool(strict._crashed[0])  # off-window crossing is a fatal collision
 
 
+def test_race_gate_window_is_gate_frame_not_world_axes():
+    """The pass window lives in the GATE plane -- a yawed gate must not use world axes.
+
+    Regression: with the gate at yaw=pi/4, a crossing 0.9 m off-center ALONG THE GATE
+    (outside the 0.75 m half-window) keeps world |dx|, |dy| < 0.75, so a world-axis box
+    misclassified it as a clean pass. It is a collision.
+    """
+    yaw = torch.pi / 4
+    gp = torch.tensor([2.0, 0.0, 1.5])
+    normal = torch.tensor([
+        torch.cos(torch.tensor(yaw)),
+        torch.sin(torch.tensor(yaw)),
+        0.0,
+    ])
+    lateral = torch.tensor([-normal[1], normal[0], 0.0])  # in-plane, along the gate
+    # env0 threads the center; env1 crosses 0.9 m off-center (window half-width 0.75)
+    old = torch.stack([gp - 0.1 * normal, gp + 0.9 * lateral - 0.05 * normal])
+    new = torch.stack([gp + 0.1 * normal, gp + 0.9 * lateral + 0.05 * normal])
+    assert (new[1, :2] - gp[:2]).abs().max() < 0.75  # the world-axis box would pass it
+
+    task = RaceTask(
+        num_envs=2,
+        device="cpu",
+        gate_pos=(tuple(gp.tolist()),),
+        gate_yaw=(yaw,),
+        collide_crash=True,
+    )
+    task.pre_step(_state_at(old))
+    task.post_step(_state_at(new))
+    assert bool(task._passed[0]) and not bool(task._crashed[0])  # center: clean pass
+    assert not bool(task._passed[1]) and bool(task._crashed[1])  # off-window: collide
+
+
+def test_race_obs_is_gate_invariant():
+    """The same RELATIVE pose yields the SAME obs whatever the gate's world placement.
+
+    The 1.7->full-laps lever (HANDOFF): rotating obs into the target-gate frame means
+    one learned approach transfers to every gate. Pin it: rotate + translate the whole
+    course (gates AND craft) and the 16-d obs must not change.
+    """
+    psi = 0.7  # global course rotation about ENU z
+    shift = torch.tensor([5.0, -3.0, 0.2])
+    gates_a = torch.tensor([[2.0, 0.0, 1.5], [4.0, 2.0, 1.5]])
+    yaws_a = (0.0, 1.5707963)
+    c, s = torch.cos(torch.tensor(psi)), torch.sin(torch.tensor(psi))
+    rz = torch.tensor([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    gates_b = gates_a @ rz.T + shift
+    yaws_b = tuple(y + psi for y in yaws_a)
+
+    pos_a = torch.tensor([[1.0, 0.3, 1.2]])
+    vel_a = torch.tensor([[0.5, -0.2, 0.1]])
+    rpy_a = torch.tensor([[0.05, -0.08, 0.4]])
+    omega = torch.tensor([[0.1, 0.2, -0.3]])  # body rates: invariant under world yaw
+
+    def _obs(gate_pos, gate_yaw, pos, rpy):
+        task = RaceTask(
+            num_envs=1,
+            device="cpu",
+            gate_pos=tuple(tuple(g) for g in gate_pos.tolist()),
+            gate_yaw=gate_yaw,
+        )
+        vel = vel_a if rpy is rpy_a else vel_a @ rz.T
+        state = State(
+            position=pos,
+            attitude=so3.euler_to_quat(rpy),
+            linear_velocity=vel,
+            angular_velocity=omega,
+            linear_acceleration=torch.zeros(1, 3),
+        )
+        return task.observation(state)
+
+    obs_a = _obs(gates_a, yaws_a, pos_a, rpy_a)
+    rpy_b = rpy_a + torch.tensor([0.0, 0.0, psi])  # ZYX: world yaw adds to heading
+    obs_b = _obs(gates_b, yaws_b, pos_a @ rz.T + shift, rpy_b)
+    assert torch.allclose(obs_a, obs_b, atol=1e-5), (obs_a - obs_b).abs().max()
+
+
 def test_race_task_spawn_behind_random_gate():
     """initial_state spawns behind a random gate with bounded-DR attitude/velocity."""
     task = RaceTask(num_envs=8, device="cpu")
@@ -217,3 +294,30 @@ def test_airframe_config_loads_and_builds():
     assert abs(iris.motor.twr - 2.0) < 1e-9 and iris.motor.max_thrust is None
     qi = build_quadrotor(iris, 1, "cpu", mass=1.5)
     assert abs(qi._motor.max_thrust - 2.0 * 1.5 * 9.81 / 4) < 1e-4
+
+
+def test_figure8_track_matches_idr_geometry():
+    """The NED->ENU port of IDR's figure-8 is pinned by IDR's own start_pos.
+
+    IDR documents its start as "1 m behind gate 0" (NED [1.5, -2.5, -1.5]); under the
+    conversion that must equal gate0 - dist_back * normal0 exactly -- the same
+    spawn-behind-the-gate rule RaceTask uses. Also: 8 gates, both crossing gates at
+    the origin, and a straight flight along gate 0's normal counts as a pass.
+    """
+    from isaacflight.tasks import FIGURE8_GATE_POS, FIGURE8_GATE_YAW
+
+    task = RaceTask(
+        num_envs=1, device="cpu", gate_pos=FIGURE8_GATE_POS, gate_yaw=FIGURE8_GATE_YAW
+    )
+    assert task.gate_positions.shape == (8, 3)
+    assert torch.allclose(task.gate_positions[1], task.gate_positions[5])  # crossing
+    # IDR start_pos NED [1.5, -2.5, -1.5] -> ENU [-2.5, 1.5, 1.5]
+    idr_start_enu = torch.tensor([-2.5, 1.5, 1.5])
+    spawn0 = task.gate_positions[0] - task._dist_back * task._gate_normal[0]
+    assert torch.allclose(spawn0, idr_start_enu, atol=1e-6)
+    # fly straight through gate 0 along its normal: a clean pass, target advances
+    task.pre_step(_state_at(spawn0[None].clone()))
+    task.post_step(
+        _state_at((task.gate_positions[0] + 0.2 * task._gate_normal[0])[None])
+    )
+    assert bool(task._passed[0]) and int(task.target_gate[0]) == 1

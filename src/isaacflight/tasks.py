@@ -107,9 +107,9 @@ class HoverTask(Task):
 # the craft starts behind gate 0 and flies the loop. These gates are FROZEN -- the
 # blessed race policy, race_demo, and the integration regression all use exactly this
 # geometry; the *rules* below port isaacrace.course.RaceCourse. yaw is the ENU
-# gate-facing heading (about +z).
-_DEFAULT_GATE_POS = ((2.0, 0.0, 1.5), (4.0, 2.0, 1.5), (2.0, 4.0, 1.5), (0.0, 2.0, 1.5))
-_DEFAULT_GATE_YAW = (0.0, 1.5707963, 3.1415927, -1.5707963)  # +x, +y, -x, -y
+# gate-facing heading (about +z). Public: demos/eval build their gate meshes from these.
+DEFAULT_GATE_POS = ((2.0, 0.0, 1.5), (4.0, 2.0, 1.5), (2.0, 4.0, 1.5), (0.0, 2.0, 1.5))
+DEFAULT_GATE_YAW = (0.0, 1.5707963, 3.1415927, -1.5707963)  # +x, +y, -x, -y
 
 # IDR's 8-gate figure-8 (isaac-drone-racing examples/conf/track/figure8.yaml), converted
 # NED -> ENU: pos [n,e,d] -> [e,n,-d]; yaw_enu = pi/2 - yaw_ned (IDR's normal is local
@@ -172,8 +172,8 @@ class RaceTask(Task):
         self,
         num_envs: int,
         device: torch.device | str,
-        gate_pos: tuple[tuple[float, float, float], ...] = _DEFAULT_GATE_POS,
-        gate_yaw: tuple[float, ...] = _DEFAULT_GATE_YAW,
+        gate_pos: tuple[tuple[float, float, float], ...] = DEFAULT_GATE_POS,
+        gate_yaw: tuple[float, ...] = DEFAULT_GATE_YAW,
         gate_size: float = 1.5,
         gate_bonus: float = 10.0,
         bound_xy: float = 10.0,
@@ -266,7 +266,11 @@ class RaceTask(Task):
         proj_old = ((pos_old[..., :2] - gp[..., :2]) * nrm[..., :2]).sum(dim=-1)
         proj_new = ((pos_new[..., :2] - gp[..., :2]) * nrm[..., :2]).sum(dim=-1)
         crossed = (proj_old < 0) & (proj_new > 0)
-        in_window = (torch.abs(pos_new - gp) < self._gate_size / 2).all(dim=-1)
+        # The window lives in the GATE plane: lateral + vertical offsets in the gate
+        # frame. (A world-axis box only matches for axis-aligned gates -- a yawed
+        # gate's window would misclassify pass vs collide.)
+        rel = _to_gate_frame(self._gate_yaw[self._target_gate], pos_new - gp)
+        in_window = (rel[..., 1:].abs() < self._gate_size / 2).all(dim=-1)
         return crossed & in_window, crossed & ~in_window
 
     def _out_of_bounds(self, pos: torch.Tensor) -> torch.Tensor:
@@ -319,6 +323,28 @@ class RaceTask(Task):
         """Crashed (ground / out-of-bounds / collision); the loop never 'finishes'."""
         _ = state
         return self._crashed
+
+    # -------------------------------------------------- public course geometry/state
+    # (what race_demo / race_eval consume -- gate meshes, overlays, replay dumps)
+    @property
+    def gate_positions(self) -> torch.Tensor:
+        """(G, 3) ordered ENU gate centers [m] (env-local)."""
+        return self._gate_pos
+
+    @property
+    def gate_yaws(self) -> torch.Tensor:
+        """(G,) per-gate ENU facing heading [rad]."""
+        return self._gate_yaw
+
+    @property
+    def gate_size(self) -> float:
+        """Gate window full-width [m]."""
+        return self._gate_size
+
+    @property
+    def target_gate(self) -> torch.Tensor:
+        """(num_envs,) index of each env's next gate."""
+        return self._target_gate
 
     def metrics(self) -> dict[str, torch.Tensor]:
         """Per-env gates passed this episode (the headline racing diagnostic)."""

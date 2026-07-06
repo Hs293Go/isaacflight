@@ -45,9 +45,6 @@ import torch  # noqa: E402
 from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa: E402
 from isaacflight.examples._config import load_run_cfg, log_dir_for  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
-from isaacflight.tasks import _DEFAULT_GATE_POS, _DEFAULT_GATE_YAW  # noqa: E402
-
-_GATE_SIZE = 1.5  # RaceTask default window full-width [m] -- matches the pass check
 
 
 class RaceShowcaseEnv(LabVectorizedEnv):
@@ -67,9 +64,10 @@ class RaceShowcaseEnv(LabVectorizedEnv):
         """
         stage = get_current_stage()
         origins = self.scene.env_origins.detach().cpu().tolist()
-        h = _GATE_SIZE / 2.0
+        size = self.task.gate_size  # the pass-check window width, from the live task
+        h = size / 2.0
         th = 0.06  # bar thickness
-        span = _GATE_SIZE  # bars span the full window so corners meet at (+/-h, +/-h)
+        span = size  # bars span the full window so corners meet at (+/-h, +/-h)
         # Frame in the local Y-Z plane (window normal = local +x). RaceTask's gate
         # normal is [cos yaw, sin yaw, 0] = RotateZ(yaw)*x_hat, so the drone threads
         # along local +x -- unlike isaacrace, whose frame normal is local +y.
@@ -79,7 +77,13 @@ class RaceShowcaseEnv(LabVectorizedEnv):
             ("l", (0, -h, 0), (th, th, span)),
             ("r", (0, h, 0), (th, th, span)),
         ]
-        gates = list(zip(_DEFAULT_GATE_POS, _DEFAULT_GATE_YAW, strict=True))
+        gates = list(  # the LIVE task's course (env.track selects it), not a copy
+            zip(
+                self.task.gate_positions.tolist(),
+                self.task.gate_yaws.tolist(),
+                strict=True,
+            )
+        )
         for e, origin in enumerate(origins):
             for i, (gpos, gyaw) in enumerate(gates):
                 path = f"/World/gates/env_{e}/gate_{i}"

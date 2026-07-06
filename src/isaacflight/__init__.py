@@ -35,7 +35,7 @@ from isaacflight.sensors import (
 )
 from isaacflight.state import State
 from isaacflight.task import Task, TaskFactory
-from isaacflight.tasks import HoverTask
+from isaacflight.tasks import HoverTask, RaceTask
 from isaacflight.vehicle import Vehicle
 
 __all__ = [
@@ -59,6 +59,7 @@ __all__ = [
     "Motor",
     "PDController",
     "Quadrotor",
+    "RaceTask",
     "Runner",
     "Sensor",
     "State",

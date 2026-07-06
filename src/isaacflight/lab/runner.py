@@ -112,6 +112,11 @@ class LabVectorizedEnv(DirectRLEnv):
         )
         self._actions = torch.zeros((self.num_envs, 4), device=dev)
 
+    @property
+    def task(self):
+        """The injected kernel `Task` (None for a task-less subclass)."""
+        return self._task
+
     def _setup_scene(self):
         self._robot = Articulation(self.cfg.robot)
         self.scene.articulations["robot"] = self._robot

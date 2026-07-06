@@ -97,7 +97,7 @@ try:
             rec["pos"].append(st.position[:k].cpu().numpy())
             rec["quat"].append(st.attitude[:k].cpu().numpy())
             rec["gates"].append(gp[:k].cpu().numpy())
-            rec["next_gate"].append(raw._task._target_gate[:k].cpu().numpy())
+            rec["next_gate"].append(raw.task.target_gate[:k].cpu().numpy())
         time_out = extras.get("time_outs", torch.zeros_like(dones)).bool()
         dones_b = dones.bool()
         first = dones_b & ~recorded  # this env's first outcome
@@ -127,9 +127,9 @@ try:
             quat=np.stack(rec["quat"]),  # (T, k, 4) xyzw
             gates=np.stack(rec["gates"]),  # (T, k) cumulative gates passed
             next_gate=np.stack(rec["next_gate"]),  # (T, k) index of the chased gate
-            gate_pos=raw._task._gate_pos.cpu().numpy(),  # (G, 3) env-local gate centers
-            gate_yaw=raw._task._gate_yaw.cpu().numpy(),  # (G,) gate facing yaw [rad]
-            gate_size=float(raw._task._gate_size),  # window full-width [m]
+            gate_pos=raw.task.gate_positions.cpu().numpy(),  # (G, 3) env-local centers
+            gate_yaw=raw.task.gate_yaws.cpu().numpy(),  # (G,) gate facing yaw [rad]
+            gate_size=float(raw.task.gate_size),  # window full-width [m]
             dt=float(env_cfg.sim.dt),
             mean_gates=mean_gates,  # full-batch caption metrics (match the reporter)
             survival=survival * 100.0,
