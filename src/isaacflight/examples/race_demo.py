@@ -28,6 +28,12 @@ parser.add_argument(
 parser.add_argument(
     "--max_steps", type=int, default=20000, help="stop after N steps (or close window)"
 )
+parser.add_argument(  # camera override for close-ups (default: auto-frame the grid)
+    "--eye", type=float, nargs=3, default=None, help="viewer eye x y z [m]"
+)
+parser.add_argument(
+    "--lookat", type=float, nargs=3, default=None, help="viewer look-at x y z [m]"
+)
 AppLauncher.add_app_launcher_args(parser)
 args, overrides = parser.parse_known_args()  # overrides: dotted key=value for OmegaConf
 
@@ -127,6 +133,10 @@ try:
     reach = (cols - 1) / 2.0 * args.spacing + 6.0
     env_cfg.viewer.eye = (2.0 - 1.2 * reach, 2.0 - 1.2 * reach, 0.9 * reach + 4.0)
     env_cfg.viewer.lookat = (2.0, 2.0, 1.5)
+    if args.eye is not None:  # explicit close-up framing beats the auto grid shot
+        env_cfg.viewer.eye = tuple(args.eye)
+    if args.lookat is not None:
+        env_cfg.viewer.lookat = tuple(args.lookat)
 
     demo_env = RaceShowcaseEnv(env_cfg)
     env = RslRlVecEnvWrapper(demo_env)
