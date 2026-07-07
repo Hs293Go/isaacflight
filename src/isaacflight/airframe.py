@@ -60,12 +60,28 @@ class AirframeCfg:
     drag: DragCfg = field(default_factory=DragCfg)
 
 
+def resolve_usd(usd: str) -> str:
+    """Resolve an airframe `usd:` field to an absolute on-disk path.
+
+    A BARE filename (no directory part) maps to the vendored `isaacflight.assets`; an
+    explicit relative or absolute path is used as given (relative resolves against the
+    CWD). Either way a missing mesh fails HERE -- with the path named -- not as a
+    cryptic USD error at sim boot.
+    """
+    p = Path(usd)
+    if p.parent == Path():  # bare filename -> vendored asset
+        return str(asset_path(usd))
+    if not p.exists():
+        raise FileNotFoundError(f"airframe USD not found: {usd}")
+    return str(p.resolve())
+
+
 def load_airframe(name: str) -> AirframeCfg:
     """Load `conf/airframe/<name>.yaml` over the `AirframeCfg` schema (struct).
 
-    The spec's `usd` is resolved on load: a bare filename maps to the vendored
-    `isaacflight.assets`, and any path must exist -- a missing mesh fails HERE with
-    the airframe named, not as a cryptic USD error at sim boot.
+    The spec's `usd` is resolved on load via `resolve_usd` (bare filename -> vendored
+    asset; an explicit path used as-is), so a bad mesh reference fails here with the
+    airframe named, not as a cryptic USD error at sim boot.
     """
     path = _CONF_DIR / f"{name}.yaml"
     if not path.exists():
@@ -73,12 +89,7 @@ def load_airframe(name: str) -> AirframeCfg:
         raise FileNotFoundError(f"no airframe config '{name}' (known: {known})")
     merged = OmegaConf.merge(OmegaConf.structured(AirframeCfg), OmegaConf.load(path))
     cfg: AirframeCfg = OmegaConf.to_object(merged)  # resolves + validates MISSING
-    usd = Path(cfg.usd)
-    if not usd.is_absolute():
-        usd = asset_path(cfg.usd)
-    elif not usd.exists():
-        raise FileNotFoundError(f"airframe '{name}' names a missing USD: {usd}")
-    cfg.usd = str(usd)
+    cfg.usd = resolve_usd(cfg.usd)
     return cfg
 
 

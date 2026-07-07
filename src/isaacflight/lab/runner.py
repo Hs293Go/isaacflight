@@ -96,6 +96,10 @@ class LabVectorizedEnv(DirectRLEnv):
         # (InstantMotor linear | LaggedMotor classical lag + dW). PhysX integrates.
         # Loaded pre-super (Isaac-free) so the action width follows the rotor count.
         af = load_airframe(cfg.airframe)
+        # Spawn the SELECTED airframe's mesh (geometry/mass/inertia come from the
+        # same spec below) -- else a non-default cfg.airframe boots the default racer
+        # USD under mismatched geometry, tripping the rotor-order assert.
+        cfg.robot.spawn.usd_path = af.usd
         if cfg.plant:  # "linear" -> instant, "classical" -> lagged
             if cfg.plant not in {"linear", "classical"}:
                 raise ValueError(

@@ -414,3 +414,29 @@ def test_motor_dr_tau_band_changes_lag_rate():
     _ = MotorDRConfig  # (scales set directly for a deterministic check)
     thrust = m.step(torch.ones(2, 1), dt=0.01)[0]
     assert float(thrust[1]) < float(thrust[0])  # slower env gained less thrust
+
+
+def test_resolve_usd_bare_vendored_vs_explicit_path(tmp_path):
+    """Bare filename -> vendored asset; an explicit relative/absolute path -> as-is."""
+    import pytest
+
+    from isaacflight.airframe import resolve_usd
+    from isaacflight.assets import asset_path
+
+    # bare filename routes to the packaged assets
+    assert resolve_usd("racer.usd") == str(asset_path("racer.usd"))
+    # an explicit path (here absolute) that exists is returned resolved, NOT forced
+    # into the package -- a user's own craft outside isaacflight/assets still works
+    custom = tmp_path / "mycraft.usd"
+    custom.write_bytes(b"x")
+    assert resolve_usd(str(custom)) == str(custom.resolve())
+    # a relative path with a directory part is a real path, not a vendored lookup
+    rel = tmp_path / "robots" / "c.usd"
+    rel.parent.mkdir()
+    rel.write_bytes(b"x")
+    assert resolve_usd(str(rel)) == str(rel.resolve())
+    # missing meshes fail fast either way
+    with pytest.raises(FileNotFoundError, match=r"racerr\.usd"):
+        resolve_usd("racerr.usd")  # bare, not vendored
+    with pytest.raises(FileNotFoundError, match="not found"):
+        resolve_usd(str(tmp_path / "sub" / "missing.usd"))  # explicit, absent
