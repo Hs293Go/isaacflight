@@ -59,6 +59,11 @@ exclude_docs: |
   OFFBOARD.md
   DIRECT_ACTUATOR.md
 
+# The landing page inlines README.md; this hook re-bases its repo-relative links
+# (docs/... -> site-root) so the same file renders correctly in both contexts.
+hooks:
+  - scripts/readme_site_links.py
+
 plugins:
   - search
   - gen-files:
@@ -121,6 +126,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Understanding Isaac Flight:
+      - "Design: The Kernel & Two Runners": design.md
       - Vehicle Abstraction: vehicle_abstraction.md
       - Traditional Estimation & Control: trad_ec.md
       - "RL Control Policies: Training and Evaluation": rl_policies.md

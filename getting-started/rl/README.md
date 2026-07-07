@@ -27,7 +27,7 @@ getting-started/rl/
 ├── train_track.py     # inject it -> PPO (+ --resume for curriculum chaining)
 ├── play_track.py      # roll out -> contour/lag/FOV metrics (+ --dump for the GIF)
 ├── viz_track.py       # dumped .npz -> annotated GIF (Isaac-free matplotlib)
-└── media/             # track.gif (static), track_drift.gif (drifting)
+└── media/             # track.gif (static; the drifting GIF ships in docs/media/)
 ```
 
 ## Setup — add isaacflight as a dependency
@@ -111,7 +111,7 @@ perception-aware **MPC**: fly an action objective while a body-fixed camera keep
 in view — with **one isaacflight `Task` + PPO** (no online optimization), then extend past
 the static-landmark case to a **constant-velocity drifting** one.
 
-![tracking a drifting target](media/track_drift.gif)
+![tracking a drifting target](../../docs/media/track_drift.gif)
 
 *Beyond the static case: the policy chases a target drifting at 0.5 m/s (crimson trail)
 while the body-forward camera (green wedge) stays locked on it, and the orbit re-centres on

@@ -43,7 +43,7 @@ upon Isaac Lab, batches the environment to **4096 environments on a single
 GPU**, and trains a policy in approximately 5 minutes on a single NVIDIA RTX3080
 GPU. The policy traverses **27 gates / 100 % survival (no collision)**.
 
-![perception-aware tracking of a drifting target](getting-started/rl/media/track_drift.gif)
+![perception-aware tracking of a drifting target](docs/media/track_drift.gif)
 
 **Perception-aware tracking**: We use RL to solve the
 [PAMPC](https://github.com/uzh-rpg/rpg_mpc) problem, where a quadrotor orbits a
