@@ -3,7 +3,7 @@
 The unifying vehicle abstraction. A free-flyer (the IDR racer) is the degenerate,
 no-joints case; an aerial manipulator adds actuated arm joints — but BOTH are one
 `Articulation`, read and written through the modern tensor API (NOT the deprecated
-`dynamic_control` that Pegasus/quadsim use). Batch-native: every method spans
+`dynamic_control` that Pegasus uses). Batch-native: every method spans
 (num_envs, ...). This kernel ABC is Isaac-free so it imports without booting the sim;
 the concrete implementation lives in the Isaac Lab layer.
 """

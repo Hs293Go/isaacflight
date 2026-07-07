@@ -8,7 +8,7 @@ READS the link). Two modes via `--mode`:
             close, centre).
   rate      AttitudeTarget(body_rate, thrust): PX4's RATE loop is the only controller,
             so the outer loop lives in the pilot -- the RL / geometric-policy seam.
-See `docs/OFFBOARD.md`.
+See `docs/sitl_integration.md`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab --group sitl \
         python -m isaacflight.examples.sitl_offboard --headless --mode rate

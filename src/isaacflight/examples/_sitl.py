@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 DT = 0.004  # 250 Hz, PX4's lockstep IMU rate
 # The real iris (PegasusSim). Force-at-links applies each rotor's thrust at its rotor
 # link, so PhysX forms roll/pitch from the iris's OWN arms + native mass/inertia -- what
-# the none_iris gains expect, so NO override (docs/FORCE_MODEL.md).
+# the none_iris gains expect, so NO override (docs/vehicle_abstraction.md).
 _IRIS_DRAG = (0.5, 0.3, 0.0)  # PegasusSim iris LinearDrag (FLU body): damp x,y; no z
 
 
@@ -188,7 +188,7 @@ def build_iris_rig(
     Binds the HIL transport (tcpin:4560) and creates the backend, so the caller must
     launch PX4 AFTER this returns (PX4 dials into the bound port). The iris USD carries
     none_iris's native mass + inertia -- NO override; force-at-links forms roll/pitch
-    from the USD's own rotor links (docs/FORCE_MODEL.md).
+    from the USD's own rotor links (docs/vehicle_abstraction.md).
 
     `realtime=True` makes the backend non-blocking (PX4 real-time, no lockstep) -- the
     passive-harness path where an external DDS controller flies PX4; the caller paces

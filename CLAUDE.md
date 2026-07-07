@@ -1,19 +1,15 @@
 # CLAUDE.md
 
 Working directives for **isaacflight** — a torch-native, Isaac-Lab-first framework KERNEL
-for GPU-parallel flight **and** aerial manipulation, distilled from three lineages
-(Pegasus Simulator's Vehicle/Sensor/Backend shape · quadsim's headless cleanup · IDR's
-GPU-parallel DirectRLEnv + batch-native tensor API). Read this before editing. The full
-story + open work is in `docs/HANDOFF.md`.
+for GPU-parallel flight **and** aerial manipulation, distilled from two lineages
+(Pegasus Simulator's Vehicle/Sensor/Backend shape + SITL · IDR's GPU-parallel
+DirectRLEnv + batch-native tensor API). Read this before editing.
 
 ## Nomenclature (chat only, never in code)
 
 - **IDR** — `isaac-drone-racing`, the sibling MWE at `../isaac-drone-racing`. Source of the
   validated racer (`racer.usd`, borrowed by the examples), the parity discipline, and the
   classical-plant wrench allocation `so3`/`plant` reproduce.
-- **quadsim** — fsc's headless pip-packaged Pegasus cleanup (`../fsc_PegasusSimulator`,
-  branch `feature/quadsim`). Source of the `PDController` we ported and the
-  Vehicle/Sensor/Backend shape.
 - **rotation.hpp** — `~/src/hs293math/include/hs293go/rotation.hpp`, the C++ Eigen rotation
   library `so3.py` is a faithful port of (Ceres exp/log, Shoemake matrix→quat).
 

@@ -32,7 +32,7 @@ class LockstepRunner(Runner):
 
     `Backend.actuation()` blocks on the autopilot's MAVLink lockstep response. The hang
     risk lives HERE and only here: by construction it cannot reach the vectorized
-    runner. This is the home for the existing Pegasus/quadsim SITL backends, rebased
+    runner. This is the home for the existing Pegasus SITL backends, rebased
     onto the kernel's `Vehicle`.
     """
 

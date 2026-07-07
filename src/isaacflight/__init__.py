@@ -1,8 +1,7 @@
 """isaacflight — GPU-parallel, Isaac Lab-native flight + aerial-manipulation framework.
 
-The reusable KERNEL distilled from three lineages (see README):
-  - Pegasus Simulator — the Vehicle / Sensor / Backend composition shape.
-  - quadsim — the headless, pip-packaged cleanup of Pegasus.
+The reusable KERNEL distilled from two lineages (see README):
+  - Pegasus Simulator — the Vehicle / Sensor / Backend composition shape (+ SITL).
   - isaac-drone-racing (IDR) — GPU-parallel DirectRLEnv, the modern tensor API, the
     torch frame conversions, and batch-native everything.
 

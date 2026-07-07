@@ -47,17 +47,10 @@ watch:
   - src/isaacflight
   - README.md
 
-# Keep build-time generators and internal dev notes out of the published site. The progress/
-# design docs (handoff narrative, resolved design proposals) stay in the repo for developers
-# — CLAUDE.md points at them — but they are not user-facing pages; their teachable content
-# lives in the "Understanding Isaac Flight" section instead.
+# Keep the build-time API-stub generator out of the published site; the teachable content
+# lives in the "Understanding Isaac Flight" design docs.
 exclude_docs: |
   gen_ref_pages.py
-  HANDOFF.md
-  FORCE_MODEL.md
-  SITL_BACKEND.md
-  OFFBOARD.md
-  DIRECT_ACTUATOR.md
 
 # The landing page inlines README.md; this hook re-bases its repo-relative links
 # (docs/... -> site-root) so the same file renders correctly in both contexts.

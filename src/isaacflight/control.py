@@ -1,7 +1,7 @@
 """PDController: a non-RL cascaded geometric controller, as a kernel `Backend`.
 
-A torch-native, batch-native port of quadsim's `control.PDController` (Lee et al.
-geometric control), built on the `so3` library. Each step it reads the `State` and emits
+A torch-native, batch-native geometric `PDController` (Lee et al. SE(3) control),
+built on the `so3` library. Each step it reads the `State` and emits
 an `Actuation`:
 
     Loop 1 (position/velocity + integral)  ->  desired thrust [N] + desired attitude
