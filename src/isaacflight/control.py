@@ -102,6 +102,7 @@ class PDController(Backend):
         self._sp_pos = torch.tensor(position, dtype=torch.float32)
         self._sp_vel = torch.zeros(3)  # velocity feed-forward (0 = hold; set to track)
         self._sp_acc = torch.zeros(3)  # acceleration feed-forward (0 = hold)
+        self._sp_body_rate = torch.zeros(3)  # body-rate feed-forward (0 = hold)
         self._sp_yaw = float(yaw)
         # Gains: (3,) shared across the batch, or (N, 3) per-env (a gain sweep). The
         # loop math (`self.kp * e_pos` etc.) broadcasts against the (N, 3) errors.
@@ -121,6 +122,7 @@ class PDController(Backend):
         self._sp_pos = self._sp_pos.to(device)
         self._sp_vel = self._sp_vel.to(device)
         self._sp_acc = self._sp_acc.to(device)
+        self._sp_body_rate = self._sp_body_rate.to(device)
         for name in ("kp", "kv", "ki", "kr", "kw"):
             setattr(self, name, getattr(self, name).to(device))
         if self._i is not None:
@@ -179,7 +181,8 @@ class PDController(Backend):
         # ---- Loop 2: SO(3) attitude error -> angular accel -> torque via inertia ----
         err = rot_des.mT @ rot - rot.mT @ rot_des
         e_rot = 0.5 * so3.vee(err)
-        ang_acc = -self.kr * e_rot - self.kw * s.angular_velocity
+        e_omega = s.angular_velocity - self._sp_body_rate
+        ang_acc = -self.kr * e_rot - self.kw * e_omega
         jw = self._inertia * s.angular_velocity
         torque = self._inertia * ang_acc + torch.cross(s.angular_velocity, jw, dim=-1)
 
@@ -206,6 +209,7 @@ class PDController(Backend):
         position: torch.Tensor | tuple[float, float, float],
         velocity: torch.Tensor | tuple[float, float, float] | None = None,
         acceleration: torch.Tensor | tuple[float, float, float] | None = None,
+        body_rate: torch.Tensor | tuple[float, float, float] | None = None,
         yaw: float | None = None,
     ) -> None:
         """Set the full tracking reference: position + feed-forward terms + yaw.
@@ -227,6 +231,11 @@ class PDController(Backend):
             torch.zeros(3, device=dev)
             if acceleration is None
             else torch.as_tensor(acceleration, dtype=torch.float32, device=dev)
+        )
+        self._sp_body_rate = (
+            torch.zeros(3, device=dev)
+            if body_rate is None
+            else torch.as_tensor(body_rate, dtype=torch.float32, device=dev)
         )
         if yaw is not None:
             self._sp_yaw = float(yaw)

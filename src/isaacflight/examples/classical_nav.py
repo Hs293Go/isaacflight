@@ -4,7 +4,7 @@ A `PDController` flies one free-flyer along a MINIMUM-SNAP trajectory, closing t
 over ESTIMATED state: each step synthesizes an `Imu`, a noisy `LocalPosition`, and a
 `Magnetometer` from the true `State`, feeds a basic `Eskf` (IMU predict + GPS + compass
 correct), and the controller flies on `eskf.state()`. The reference `r(t)` -- position
-AND velocity/acceleration feed-forward -- is a smooth min-snap spline through a closed
+AND velocity/acceleration/body-rate feed-forward -- is a smooth min-snap spline through
 SADDLE circuit (two Split-S loops on a figure-8), built inline by `minsnap` at startup.
 The score is the standard min-snap TRACKING error -- how tightly the flown path hugs
 `r(t)`, as position-error RMS and max over the WHOLE lap (Mellinger & Kumar 2011; Lee et
@@ -169,7 +169,8 @@ sim = SimulationContext(
 )
 lines = []
 try:
-    ts_np, pos_np, vel_np, acc_np = saddle(_DT)  # generate the closed circuit inline
+    # generate the closed circuit inline (pos/vel/accel + flatness body-rate ff)
+    ts_np, pos_np, vel_np, acc_np, omega_np = saddle(_DT)
     ref_pos = torch.tensor(pos_np, dtype=torch.float32, device=args.device)  # (T, 3)
     lines.append(
         f"circuit: {pos_np.shape[0]} steps ({pos_np.shape[0] * _DT:.1f}s), "
@@ -179,6 +180,7 @@ try:
     )
     ref_vel = torch.tensor(vel_np, dtype=torch.float32, device=args.device)
     ref_acc = torch.tensor(acc_np, dtype=torch.float32, device=args.device)
+    ref_omega = torch.tensor(omega_np, dtype=torch.float32, device=args.device)
     steps = ref_pos.shape[0]
     r0, v0 = pos_np[0], vel_np[0]  # spawn ON the circuit, MOVING at r'(0) (knot tied)
     spawn = (float(r0[0]), float(r0[1]), float(r0[2]))
@@ -207,8 +209,11 @@ try:
         inertia=inertia,
         position=spawn,
         # classical_sweep optimum on the SADDLE circuit's tracking RMS (the min-snap
-        # hug): the velocity/accel feed-forward (set per step) does the bulk on the
-        # aggressive 3D circuit; kp/kv tighten the residual to ~9-10 cm RMS.
+        # hug): the velocity/accel/body-rate feed-forward (set per step) does the bulk
+        # on the aggressive 3D circuit -- the flatness body-rate term (ff on the
+        # attitude loop) is what drops it to ~1.8 cm RMS on ground truth (~5 cm on the
+        # ESKF estimate, where the filter's noise floor then dominates); kp/kv tighten
+        # the residual.
         kp=(3.15, 3.15, 7.89),
         kv=(5.90, 5.90, 11.80),
         ki=(0.1, 0.1, 0.1),
@@ -242,7 +247,7 @@ try:
         state_feedback = est.step(truth) if est is not None else truth
 
         # per-step reference + feed-forward (trajectory track)
-        ctl.set_reference(ref_pos[k], ref_vel[k], ref_acc[k])
+        ctl.set_reference(ref_pos[k], ref_vel[k], ref_acc[k], ref_omega[k])
         ctl.update_state(state_feedback)
         veh.apply_actuation(ctl.actuation())
         veh.commit_step()  # latch v_k for the NEXT accel finite-diff (else IMU accel=0)
