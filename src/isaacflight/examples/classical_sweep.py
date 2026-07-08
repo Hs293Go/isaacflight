@@ -9,9 +9,9 @@ RMS over the whole trajectory (Mellinger & Kumar 2011; Lee et al. 2010) -- so th
 HUGS the maneuver tightest and transfers straight to classical_nav.
 
 Four knobs per env: the ESKF's position-meas std (R inflation) and accel process-noise
-density + scale factors on the PD position (kp) and velocity (kv) gains. The velocity/
-acceleration feed-forward is set from the reference each step (all envs share r(t); only
-the gains differ).
+density + scale factors on the PD position (kp) and velocity (kv) gains. The velocity /
+acceleration / body-rate feed-forward is set from the reference each step (shared r(t);
+only the gains differ).
 
 Headless-only: this is an OPTIMIZER, and a windowed viewport cannot render N drones per
 step (it hangs) -- watch classical control in `classical_nav` instead.
@@ -85,7 +85,8 @@ class _SweepEnv(LabVectorizedEnv):
         self._eskf_cfg = eskf_cfg
         self._eskf: Eskf | None = None
         self._act = None
-        self._ref_pos, self._ref_vel, self._ref_acc = ref  # each (T, 3) on device
+        # each element (T, 3) on device: pos, vel, accel, body-rate feed-forward
+        self._ref_pos, self._ref_vel, self._ref_acc, self._ref_omega = ref
         n = self.num_envs
         self._err_sq = torch.zeros(n, device=self.device)  # sum ||p - r||^2 -> RMS
         self._steps = 0
@@ -108,7 +109,9 @@ class _SweepEnv(LabVectorizedEnv):
             self._eskf = eskf
         k = min(self._steps, self._ref_pos.shape[0] - 1)  # clamp at the last sample
         # all envs track the SAME reference r(t) -- shared setpoint + feed-forward
-        self._pd.set_reference(self._ref_pos[k], self._ref_vel[k], self._ref_acc[k])
+        self._pd.set_reference(
+            self._ref_pos[k], self._ref_vel[k], self._ref_acc[k], self._ref_omega[k]
+        )
         imu_m = self._imu.update(true, dt)
         eskf.predict(imu_m.accel, imu_m.gyro, dt)
         gps_m = self._gps.update(true, dt)
@@ -155,7 +158,7 @@ def run_sweep(
     n_envs: int = 4096, seed: int = 0, rec_k: int = 0, showcase: bool = False
 ) -> dict:
     """Sweep N (ESKF, PD) gains tracking the saddle; return RMS scores + argmin."""
-    ts, pos, vel, acc = saddle(_DT)  # the shared min-snap saddle circuit (numpy)
+    ts, pos, vel, acc, omega = saddle(_DT)  # the shared min-snap saddle circuit (numpy)
     r0, v0 = pos[0], vel[0]
     cfg = LabVectorizedEnvCfg()  # task_factory=None -> task-less (physics-only) env
     cfg.observation_space = 1  # dummy obs width (task-less; obs is zeroed)
@@ -170,6 +173,7 @@ def run_sweep(
         torch.tensor(pos, dtype=torch.float32, device=dev),
         torch.tensor(vel, dtype=torch.float32, device=dev),
         torch.tensor(acc, dtype=torch.float32, device=dev),
+        torch.tensor(omega, dtype=torch.float32, device=dev),
     )
     total_steps = ref[0].shape[0]
     gen = torch.Generator(device=dev).manual_seed(seed)

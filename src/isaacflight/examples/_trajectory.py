@@ -38,7 +38,9 @@ def split_s(dt: float):
     return ts, pva[0], pva[1], pva[2]
 
 
-def saddle(dt: float):
+def saddle(
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Min-snap CLOSED 3D "saddle" circuit -- two Split-S loops on a figure-8 footprint.
 
     A racing lap: two Split-S descending half-loops (x-z) at the ends, joined by two
@@ -81,4 +83,8 @@ def saddle(dt: float):
     )
     ts = np.arange(0.0, times[-1] + dt / 2, dt)
     pva = ms.compute_trajectory_derivatives(polys, ts, 3)  # (3, T, 3): pos, vel, acc
-    return ts, pva[0], pva[1], pva[2]
+    # Pass vehicle_mass = 1.0 kg, such that the thrust reference (discarded for now) is
+    # thrust-per-unit-mass (N/kg), and we extract the useful body rates (rad/s) from the
+    # quadrotor reference.
+    quad_refs = ms.compute_quadrotor_trajectory(polys, ts, 1.0)
+    return ts, pva[0], pva[1], pva[2], np.array(quad_refs.body_rates)
