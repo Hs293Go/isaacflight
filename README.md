@@ -21,13 +21,22 @@ contract serves **three control paradigms**:
 ## Quick start
 
 ```bash
-uv sync            # torch-only kernel: contracts, controllers, ESKF -- no sim needed
+UV_HTTP_TIMEOUT=1000 uv sync            # torch-only kernel: contracts, controllers, ESKF -- no sim needed
 uv run pytest -q   # ~130 tests, ~2 s
 
-uv sync --group isaaclab   # the full sim (Isaac Sim 5.1 / Isaac Lab 2.3; RTX GPU)
+UV_HTTP_TIMEOUT=1000 uv sync --group isaaclab   # the full sim (Isaac Sim 5.1 / Isaac Lab 2.3; RTX GPU)
 OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
     python -m isaacflight.examples.classical_nav --headless
 ```
+
+> [!WARNING]
+>
+> If `uv sync` fails due to a network timeout, set `UV_HTTP_TIMEOUT=1000` (or
+> higher) in your shell and retry (or prepend it to the command), e.g.
+>
+> ```bash
+> UV_HTTP_TIMEOUT=1000 uv sync
+> ```
 
 > [!TIP]
 > A sourced ROS distro leaks its `PYTHONPATH` into the venv and breaks imports. If
@@ -54,6 +63,20 @@ answer comes back in minutes: a stiff `kp` with a responsive-`R` estimate **hugs
 circuit to ~9 cm RMS**, and the winning gains transfer straight into the single-drone
 `classical_nav` demo. See `src/isaacflight/examples/classical_{sweep,nav}.py`.
 
+### Running this example
+
+Viewing the drone navigating a 3D circuit in the RTX viewport:
+
+```bash
+uv run --group isaaclab python -m isaacflight.examples.classical_nav
+```
+
+Running the parameter sweep
+
+```bash
+uv run --group isaaclab python -m isaacflight.examples.classical_sweep
+```
+
 ## 2 · Train RL policies in parallel
 
 ![a policy threading isaac-drone-racing's figure-8 gate course](docs/media/race.gif)
@@ -68,6 +91,19 @@ minutes on one RTX 3080 — the policy flies **isaac-drone-racing's 8-gate figur
 racer on its own evaluation protocol.
 
 ![perception-aware tracking of a drifting target](docs/media/track_drift.gif)
+
+### Running this example
+
+```bash
+# Train a policy (4096 envs by default), then evaluate and watch that run:
+uv run --group isaaclab python -m isaacflight.examples.race_train
+uv run --group isaaclab python -m isaacflight.examples.race_eval play.num_envs=256
+uv run --group isaaclab python -m isaacflight.examples.race_demo --envs 16
+```
+
+`race_eval` (headless) and `race_demo` (a live viewport) both roll out the
+newest checkpoint from `race_train`'s run — `run_name=race` by default; point
+`run_name=` at another run to load it instead.
 
 **Perception-aware tracking.** The [PAMPC](https://github.com/uzh-rpg/rpg_mpc) problem
 solved with RL: orbit a target while a body-fixed camera keeps it in the field of
@@ -141,6 +177,32 @@ articulation. The blocking round-trip (and its hang risk) is quarantined in a
 dedicated single-vehicle runner, so parallel RL never inherits it — see
 [`getting-started/sitl/`](getting-started/sitl/) and
 [docs/sitl_integration.md](docs/sitl_integration.md).
+
+### Running this example
+
+Needs the `sitl` group and a PX4 SITL build; PX4 then flies the Isaac drone over
+MAVLink lockstep:
+
+```bash
+uv run --group isaaclab --group sitl \
+    python -m isaacflight.examples.sitl_offboard --headless --mode rate
+```
+
+Alternatively, you can run an open SITL session using Isaac as the HIL backend,
+and interact with it from your preferred ground control software or offboard
+control script:
+
+```bash
+uv run --group isaaclab --group sitl isaacflight-sitl-launch --agent --px4_terminal
+```
+
+> [!TIP]
+>
+> The `--agent` flag also starts the Micro XRCE DDS agent, which exposes the PX4
+> uORB topics to ROS2.
+>
+> The `--px4_terminal` flag opens a PX4 console in a new terminal window, which
+> gives you shell access to the PX4 SITL instance.
 
 ## The API you'll actually touch
 
