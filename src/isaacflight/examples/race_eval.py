@@ -5,11 +5,12 @@ FIRST outcome -- a crash (termination) captures gates-until-crash, reaching the 
 (truncation) captures full-episode gates. Reports mean gates, survival rate (fraction
 that truncated without crashing), mean episode length, and peak gates (best single env)
 -- the survival triple compares directly to IDR's `isaacracelab.eval_compare` (e.g. its
-51 gates / 97% survival GPU racer). The sole headless race reporter.
+51 gates / 97% survival GPU racer). The sole race reporter -- headless-only (watch
+`race_demo` for the visuals).
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
         isaacflight.examples.race_eval task=race run_name=race_gf \
-        play.num_envs=256 env.episode_length_s=12 --headless
+        play.num_envs=256 env.episode_length_s=12
 
 Add ``--dump race.npz`` to record geometry, then render it Isaac-free into the headline
 GIF (the shared visualization grammar, docs/visualization.md):
@@ -28,6 +29,9 @@ parser.add_argument("--dump", default="", help="dump geometry .npz for viz_race"
 parser.add_argument("--dump_envs", type=int, default=6, help="envs to record for viz")
 AppLauncher.add_app_launcher_args(parser)
 args, overrides = parser.parse_known_args()
+# Headless-only reporter: a windowed run renders every one of the N eval envs each step
+# (hangs for N in the hundreds); the visual counterpart is `race_demo`. Force it.
+args.headless = True
 
 app_launcher = AppLauncher(args)
 sim_app = app_launcher.app

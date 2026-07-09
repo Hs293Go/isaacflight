@@ -7,16 +7,17 @@ once. This realizes the kernel's
 `VectorizedRunner` role end to end -- `LabVectorizedEnv` (a `DirectRLEnv`) wrapped
 for rsl_rl, trained by `OnPolicyRunner`.
 
-Config: launcher flags (`--headless`, `--device`) are argparse; everything else is a
-dotted `key=value` override over `_config.RunCfg` (see that module). Checkpoints land in
+Config: the `--device` launcher flag is argparse; everything else is a dotted
+`key=value` override over `_config.RunCfg` (see that module). Checkpoints land in
 `train_out/<run_name>/`; `race_eval.py` rolls the latest out. The verdict is mirrored
 to a result file before `sim_app.close()` (which can hang), so completion is pollable.
 
-Run headless + unbuffered (`python -u`) -- Isaac's hard exit discards buffered stdout,
-so without `-u` the per-iteration training logs look like a hang:
+Headless-only: training never needs a viewport and rendering thousands of envs each
+step is pointless (watch `race_demo`). Run unbuffered (`python -u`) -- Isaac's hard
+exit discards buffered stdout, so without `-u` the per-iteration logs look like a hang:
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -u -m isaacflight.examples.race_train env.num_envs=4096 --headless
+        python -u -m isaacflight.examples.race_train env.num_envs=4096
 """
 
 import argparse
@@ -27,6 +28,9 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser(description="Train a PPO policy (task=race|hover)")
 AppLauncher.add_app_launcher_args(parser)
 args, overrides = parser.parse_known_args()  # overrides: dotted key=value for OmegaConf
+# Headless-only trainer: a windowed run renders every one of the thousands of envs each
+# step (infeasible -- it hangs), and training never needs the viewport. Force it.
+args.headless = True
 
 app_launcher = AppLauncher(args)
 sim_app = app_launcher.app
