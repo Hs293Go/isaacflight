@@ -90,8 +90,6 @@ minutes on one RTX 3080 — the policy flies **isaac-drone-racing's 8-gate figur
 32 gates / 100 % survival**, four full laps from every spawn, matching the native
 racer on its own evaluation protocol.
 
-![perception-aware tracking of a drifting target](docs/media/track_drift.gif)
-
 ### Running this example
 
 ```bash
@@ -105,10 +103,16 @@ uv run --group isaaclab python -m isaacflight.examples.race_demo --envs 16
 newest checkpoint from `race_train`'s run — `run_name=race` by default; point
 `run_name=` at another run to load it instead.
 
+### Defining a new training task (worked example)
+
+![perception-aware tracking of a drifting target](docs/media/track_drift.gif)
+
 **Perception-aware tracking.** The [PAMPC](https://github.com/uzh-rpg/rpg_mpc) problem
 solved with RL: orbit a target while a body-fixed camera keeps it in the field of
 view — **15 cm contouring error, 100 % FOV at 0.5 m/s drift**. It lives in
 [`getting-started/rl/`](getting-started/rl/) as the worked example of adding a task.
+
+### Defining a new training task (code overview)
 
 Defining a task is the whole job. Implement the Isaac-free `Task` contract — batched
 `observation`, `reward`, `done`, `reset`, and the obs width `OBS_DIM`:
