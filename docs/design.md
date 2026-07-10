@@ -1,7 +1,7 @@
 # Design: the kernel and the two runners
 
 Why isaacflight is shaped the way it is: the kernel contracts, the execution-model
-split, and the three lineages it distills. The [README](index.md) stays user-facing;
+split, and the two lineages it distills. The [README](index.md) stays user-facing;
 this page is the rationale.
 
 ## The kernel (torch-native, Isaac-Lab-first)
@@ -26,7 +26,7 @@ MWE, where "train fast in numpy, validate on GPU" earns its keep.
 | Runner                 | `runners`              | drives the loop — **the two-runner split** below                                                              |
 
 Everything is **batch-native** (leading `num_envs` dim) from line one — the trait
-quadsim/Pegasus lack and isaac-drone-racing supplies.
+Pegasus lacks and isaac-drone-racing supplies.
 
 ## The two-runner architecture (the backend stress test's verdict)
 
@@ -54,19 +54,17 @@ vectorized lane earns the GPU.
 
 ## Where it came from
 
-`isaacflight` is the distilled, reusable kernel that emerged from three lineages:
+`isaacflight` is the distilled, reusable kernel that emerged from two lineages:
 
-- **Pegasus Simulator** — the clean `Vehicle / Sensor / Backend` composition shape
-  (and the PX4/ArduPilot SITL backends), but a Kit GUI extension on the deprecated
+- **Pegasus Simulator** — the clean `Vehicle / Sensor / Backend` composition shape and
+  the PX4/ArduPilot SITL backends, but a Kit GUI extension on the deprecated
   `dynamic_control` API, single-vehicle and callback-driven.
-- **quadsim** — Pegasus extracted into a headless, pip-packaged form, plus a first RL
-  layer — but still on the old substrate (dc, single-env, scipy).
 - **isaac-drone-racing (IDR)** — GPU-parallel `DirectRLEnv` (~257k steps/s), the
   modern tensor API, the backend-agnostic frame `conversions`, the bit-for-bit
   analytic-twin/parity discipline, and batch-native everything — but narrow (one
   rigid-body racer, racing only).
 
-isaacflight takes **quadsim's breadth** (the vehicle/sensor/backend shape, SITL, an
+isaacflight takes **Pegasus's breadth** (the vehicle/sensor/backend shape, SITL, an
 articulated vehicle) and **IDR's depth** (parallel, modern API, batch-native), on
 **Isaac Lab's `Articulation`**, so it spans **free-flyer racing _and_ aerial
 manipulation** under one shape.

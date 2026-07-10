@@ -140,9 +140,11 @@ for _ in range(steps):
     robot.write_data_to_sim(); sim.step(); robot.update(dt)
 ```
 
-The demo flies a climb + 1 m square + descent, scoring each leg on **true**-position settle
-time, steady-state error, and hold RMS, plus mean estimate-vs-truth error. Run it with
-`--clean` to bypass estimation noise and isolate the PD loop:
+The demo flies a closed **min-snap saddle circuit** (two Split-S loops on a figure-8) and scores
+how tightly the flown path **hugs the reference** `r(t)` — position-error RMS and max over the
+whole lap (no waypoint legs, no "steady-state" window). Run it with `--no-estimator` to close the
+loop on the *true* state instead of the ESKF estimate — the PD control ceiling, free of estimator
+noise:
 
 ```bash
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES \
