@@ -46,3 +46,8 @@ def test_vehicle_bridge_smoke():
 def test_vectorized_runner_smoke():
     """LabVectorizedEnv constructs + steps; hover action out-holds random thrust."""
     _run_smoke("scripts/smoke_runner.py", "--num_envs", "16")
+
+
+def test_slung_rig_smoke():
+    """Composed slung rig: absorption, hang, tension, reset hygiene, wind response."""
+    _run_smoke("scripts/smoke_slung.py", "--num_envs", "64")

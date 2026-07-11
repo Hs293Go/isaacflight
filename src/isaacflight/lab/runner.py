@@ -30,9 +30,12 @@ import torch
 from isaacflight import Actuation, so3
 from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.assets import asset_path
+from isaacflight.lab.slung import author_slung_rig
 from isaacflight.lab.vehicle import ArticulationVehicle
 from isaacflight.motor import MotorDRConfig
+from isaacflight.payload import PayloadCfg
 from isaacflight.task import TaskFactory
+from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
 _RACER_USD = str(asset_path("racer.usd"))
 
@@ -70,6 +73,9 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     # every episode reset, so each env flies a slightly different powertrain.
     dr_max_thrust: float = 0.0  # e.g. 0.1 -> per-env KF in [0.9, 1.1] x nominal
     dr_tau: float = 0.0  # motor time-constant band (classical plant only)
+    # Slung-payload rig + wind field (both optional; None = the plain free-flyer).
+    payload: PayloadCfg | None = None  # composed at spawn by isaacflight.lab.slung
+    wind: WindCfg | None = None  # per-env wind; drag forces on the body + payload
 
 
 class LabVectorizedEnv(DirectRLEnv):
@@ -111,15 +117,37 @@ class LabVectorizedEnv(DirectRLEnv):
         cfg.action_space = len(af.rotor_x)  # one command per rotor, from the spec
         super().__init__(cfg, render_mode, **kw)
         dev = self.device
-        mass = float(self._robot.root_physx_view.get_masses().sum(dim=-1)[0])
-        self._quad = build_quadrotor(af, self.num_envs, dev, mass=mass)
+        # Mass accounting, read live from PhysX (provenance): the rig links must NOT
+        # inflate the craft -- a twr motor spec sizes thrust for the DRONE alone.
+        masses = self._robot.root_physx_view.get_masses()[0]
+        rig_ids = (
+            self._robot.find_bodies("cable_.*|payload")[0]
+            if cfg.payload is not None
+            else []
+        )
+        self.total_mass = float(masses.sum())
+        self.drone_mass = self.total_mass - float(masses[rig_ids].sum())
+        pay_ids = (
+            self._robot.find_bodies("payload")[0] if cfg.payload is not None else []
+        )
+        self.payload_mass = float(masses[pay_ids].sum())
+        self._quad = build_quadrotor(af, self.num_envs, dev, mass=self.drone_mass)
         self._vehicle = ArticulationVehicle(
             self._robot,
             env_origins=self.scene.env_origins,
             dt=self.cfg.sim.dt,
             body_name="body",
             rotor_xy=self._quad.rotor_offsets,  # assert link order == geometry order
+            payload_body_name="payload" if cfg.payload is not None else None,
         )
+        self._wind = None
+        if cfg.wind is not None:
+            self._wind = WindField(cfg.wind, self.num_envs, dev)
+        self._payload_cda = cfg.payload.cda if cfg.payload is not None else 0.0
+        if cfg.payload is not None and cfg.payload.joint_damping > 0.0:
+            # The free-flyer's only DOFs are the cable joints (an arm would scope
+            # joint_ids); written once -- PhysX keeps it.
+            self._robot.write_joint_damping_to_sim(cfg.payload.joint_damping)
         self._actions = torch.zeros((self.num_envs, cfg.action_space), device=dev)
         self._dr = None
         if cfg.dr_max_thrust or cfg.dr_tau:
@@ -133,6 +161,14 @@ class LabVectorizedEnv(DirectRLEnv):
     def _setup_scene(self):
         self._robot = Articulation(self.cfg.robot)
         self.scene.articulations["robot"] = self._robot
+        if self.cfg.payload is not None:
+            # Compose the slung rig into the env_0 template: after the vehicle spawn,
+            # BEFORE clone_environments, so the rig + joints replicate with the env.
+            author_slung_rig(
+                self.scene.stage,
+                self.scene.env_prim_paths[0] + "/Robot",
+                self.cfg.payload,
+            )
         ground = sim_utils.GroundPlaneCfg(color=None)  # keep the USD blue grid
         ground.func("/World/ground", ground)
         self.scene.clone_environments(copy_from_source=False)
@@ -152,18 +188,40 @@ class LabVectorizedEnv(DirectRLEnv):
         thrust, yaw = self._quad.thrusts(self._actions, self.cfg.sim.dt)
         body_torque = torch.zeros((self.num_envs, 3), device=thrust.device)
         body_torque[:, 2] = yaw
-        body_force = None
-        if self._quad.has_drag:  # airframe body drag, at the base COM (a force model)
-            s = self._vehicle.read_state()
-            vel_body = so3.quat_rotate(
-                so3.quat_conjugate(s.attitude), s.linear_velocity
-            )
-            body_force = self._quad.drag_force(vel_body)
+        body_force, payload_force = self._environment_forces()
         self._vehicle.apply_actuation(
             Actuation(
-                rotor_thrust=thrust, body_force=body_force, body_torque=body_torque
+                rotor_thrust=thrust,
+                body_force=body_force,
+                body_torque=body_torque,
+                payload_force=payload_force,
             )
         )
+
+    def _environment_forces(self) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        """This step's wind/drag forces: (base body_force FLU, payload_force ENU).
+
+        Advances the wind field one physics step and turns it into drag forces --
+        airframe `BodyDrag` against the AIR-relative velocity at the base COM, payload
+        bluff-body drag along the relative wind (still air: opposing its motion).
+        Subclasses that override `_apply_action` (classical stacks, sweeps) call this
+        so their craft feels the same environment as the stock rotor path.
+        """
+        wind = self._wind.step(self.cfg.sim.dt) if self._wind is not None else None
+        body_force = None
+        payload_force = None
+        if self._quad.has_drag or self._payload_cda > 0.0:
+            s = self._vehicle.read_state()
+            if self._quad.has_drag:
+                v_rel = s.linear_velocity if wind is None else s.linear_velocity - wind
+                vel_body = so3.quat_rotate(so3.quat_conjugate(s.attitude), v_rel)
+                body_force = self._quad.drag_force(vel_body)
+            if self._payload_cda > 0.0 and s.payload_velocity is not None:
+                v_rel = (
+                    -s.payload_velocity if wind is None else wind - s.payload_velocity
+                )
+                payload_force = quadratic_drag(v_rel, self._payload_cda)
+        return body_force, payload_force
 
     def _get_observations(self) -> dict:
         return {"policy": self._task.observation(self._vehicle.read_state())}
@@ -185,6 +243,16 @@ class LabVectorizedEnv(DirectRLEnv):
         self._quad.reset(env_ids)  # no-op for InstantMotor; resets the LaggedMotor
         if self._dr is not None:  # resample this env's powertrain (motor DR)
             self._quad.randomize(env_ids, self._dr)
+        if self.cfg.payload is not None:
+            # A fresh episode starts hanging at rest: zero the cable DOFs, or the new
+            # episode inherits the crash's swing. The free-flyer's only joints ARE the
+            # cable's (an arm must scope joint_ids here).
+            zeros = torch.zeros(
+                (len(env_ids), self._robot.num_joints), device=self.device
+            )
+            self._robot.write_joint_state_to_sim(zeros, zeros, env_ids=env_ids)
+        if self._wind is not None:  # redraw the gust (+ DR steady) for these envs
+            self._wind.reset(env_ids)
         spawn = None  # task-less env (sweep) -> falls through to the env-default spawn
         if self._task is not None:
             self._task.reset(env_ids)

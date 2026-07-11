@@ -18,6 +18,7 @@ from isaacflight.backends import Backend
 from isaacflight.control import PDController
 from isaacflight.eskf import Eskf, EskfConfig
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
+from isaacflight.payload import PayloadCfg
 from isaacflight.quadrotor import BodyDrag, Quadrotor
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
 from isaacflight.sensors import (
@@ -66,6 +67,7 @@ __all__ = [
     "Motor",
     "MotorDRConfig",
     "PDController",
+    "PayloadCfg",
     "Quadrotor",
     "RaceTask",
     "Runner",

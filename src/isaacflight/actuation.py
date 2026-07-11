@@ -39,6 +39,9 @@ class Actuation:
         joint_position: (..., n_joints) optional joint position targets
           (position-controlled arms); mutually exclusive with ``joint_effort`` per
           joint.
+        payload_force: (..., 3) force at the slung payload's COM -- ENU WORLD frame,
+          unlike the body-FLU fields above (wind drag is naturally a world-frame
+          force; the vehicle applies it ``is_global``). None without a payload rig.
     """
 
     rotor: torch.Tensor | None = None
@@ -48,3 +51,4 @@ class Actuation:
     wrench: tuple[torch.Tensor, torch.Tensor] | None = None
     joint_effort: torch.Tensor | None = None
     joint_position: torch.Tensor | None = None
+    payload_force: torch.Tensor | None = None

@@ -39,6 +39,18 @@ parser.add_argument(
 parser.add_argument(
     "--gust", type=float, default=0.0, help="OU gust std [m/s] (tau 1 s) atop --wind"
 )
+parser.add_argument(
+    "--payload",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help="hang the PayloadCfg slung rig (cable + load); lifts the circuit to clear it",
+)
+parser.add_argument(
+    "--payload_mass",
+    type=float,
+    default=None,
+    help="payload mass [kg] (implies --payload; default = the 0.3 kg recipe load)",
+)
 parser.add_argument("--out", default=None, help="verdict mirror (console-only default)")
 parser.add_argument("--dump", default=None, help="save ts/ref/true/err to .npz")
 AppLauncher.add_app_launcher_args(parser)
@@ -51,6 +63,7 @@ from isaaclab.assets import Articulation, ArticulationCfg  # noqa: E402
 import isaaclab.sim as sim_utils  # noqa: E402
 from isaaclab.sim import PhysxCfg, SimulationCfg, SimulationContext  # noqa: E402
 import numpy as np  # noqa: E402
+import omni.usd  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import (  # noqa: E402
@@ -63,15 +76,18 @@ from isaacflight import (  # noqa: E402
     LocalPositionNoiseConfig,
     Magnetometer,
     MagnetometerNoiseConfig,
+    PayloadCfg,
     PDController,
     State,
     WindCfg,
     WindField,
+    quadratic_drag,
     so3,
 )
 from isaacflight.assets import asset_path  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.examples._trajectory import saddle  # noqa: E402
+from isaacflight.lab.slung import author_slung_rig  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402
 from isaacflight.quadrotor import BodyDrag  # noqa: E402
@@ -92,6 +108,7 @@ _G = 9.81
 # and scaled by the craft mass into a linear body-FLU drag [N/(m/s)]. The rotor-drag
 # model has no z term. Applied against the AIR-relative velocity when wind is on.
 _KX, _KY, _KW = 4.85e-5, 7.28e-5, 2.49e-6  # OQCRL params_5inch
+_MAX_THRUST = 4.6  # per-rotor cap [N] -- the sourceone_racer spec; motors saturate
 
 
 # With the estimator optional, its sensor suite (IMU + GPS + compass) and predict/
@@ -187,8 +204,18 @@ sim = SimulationContext(
 )
 lines = []
 try:
+    rig = None
+    if args.payload or args.payload_mass is not None:
+        rig = PayloadCfg(
+            **({} if args.payload_mass is None else {"payload_mass": args.payload_mass})
+        )
     # generate the closed circuit inline (pos/vel/accel + flatness body-rate ff)
     ts_np, pos_np, vel_np, acc_np, omega_np = saddle(_DT)
+    if rig is not None:
+        # The saddle's Split-S bottoms sit at 1.0 m -- exactly one cable length. Lift
+        # the whole circuit so the LOAD clears the ground; feed-forwards are unchanged
+        # by the constant offset.
+        pos_np[:, 2] += rig.cable_length + 0.2
     ref_pos = torch.tensor(pos_np, dtype=torch.float32, device=args.device)  # (T, 3)
     lines.append(
         f"circuit: {pos_np.shape[0]} steps ({pos_np.shape[0] * _DT:.1f}s), "
@@ -205,6 +232,10 @@ try:
     spawn_vel = (float(v0[0]), float(v0[1]), float(v0[2]))
 
     robot = _build_robot(spawn, spawn_vel)
+    if rig is not None:
+        # Compose the slung rig BEFORE reset (all stage-structure edits precede it);
+        # PhysX absorbs cable + payload as articulation links, hanging at rest.
+        author_slung_rig(omni.usd.get_context().get_stage(), "/World/Robot", rig)
     sim.reset()
     n = robot.num_instances
     # init_state.lin_vel isn't applied by reset; write r'(0) so the drone STARTS on the
@@ -212,7 +243,12 @@ try:
     root_vel = torch.zeros(n, 6, device=args.device)
     root_vel[:, :3] = torch.tensor(spawn_vel, device=args.device)
     robot.write_root_velocity_to_sim(root_vel)
-    mass = float(robot.root_physx_view.get_masses().sum(dim=-1)[0])
+    masses = robot.root_physx_view.get_masses()[0]
+    # PD gravity feed-forward carries the TOTAL weight (static tension rides through
+    # the drone thrust); the aero drag coefficient scales with the DRONE alone.
+    mass = float(masses.sum())
+    rig_ids = robot.find_bodies("cable_.*|payload")[0] if rig is not None else []
+    drone_mass = mass - float(masses[rig_ids].sum())
     bid = int(robot.find_bodies("body")[0][0])
     inertia_full = robot.root_physx_view.get_inertias()[0, bid].reshape(3, 3)
     inertia = torch.diagonal(inertia_full).to(args.device).clamp_min(1e-6)
@@ -244,6 +280,7 @@ try:
         env_origins=torch.zeros(n, 3, device=args.device),
         dt=_DT,
         body_name="body",
+        payload_body_name="payload" if rig is not None else None,
     )
 
     # Optional wind: a steady + OU-gust field, felt through the OQCRL rotor drag on
@@ -256,7 +293,7 @@ try:
         )
         w_sum_hover = 2.0 * math.sqrt(_G / _KW)  # sum of the 4 hover rotor speeds
         drag = BodyDrag(
-            linear=(mass * _KX * w_sum_hover, mass * _KY * w_sum_hover, 0.0)
+            linear=(drone_mass * _KX * w_sum_hover, drone_mass * _KY * w_sum_hover, 0.0)
         ).to(args.device)
 
     veh.commit_step()
@@ -273,11 +310,22 @@ try:
             f"wind: steady {args.wind:.1f} m/s +x, gusts {args.gust:.1f} m/s "
             "(OQCRL 5-inch rotor drag at hover)"
         )
+    if rig is not None:
+        lines.append(
+            f"payload: {rig.payload_mass:.2f} kg on a {rig.cable_length:.1f} m cable "
+            f"(drone {drone_mass:.4f} kg); circuit lifted "
+            f"+{rig.cable_length + 0.2:.1f} m to clear the load"
+        )
 
     # Track the trajectory: set the per-step reference (pos + vel/accel feed-forward),
     # estimate, control, and log the TRUE tracking error ||p - r(t)|| (on truth).
     err = torch.zeros(steps, device=args.device)
     true_pos = torch.zeros(steps, 3, device=args.device)
+    sat_steps = 0  # steps with any rotor pinned at _MAX_THRUST (the headroom gauge)
+    swing_sum = swing_max = ten_max = 0.0
+    ten_min = pay_min_z = float("inf")
+    broke: tuple[int, str] | None = None
+    flown = steps
     for k in range(steps):
         truth = veh.read_state()  # accel = finite-diff vs the last commit (v_{k-1})
         state_feedback = est.step(truth) if est is not None else truth
@@ -286,11 +334,20 @@ try:
         ctl.set_reference(ref_pos[k], ref_vel[k], ref_acc[k], ref_omega[k])
         ctl.update_state(state_feedback)
         act = ctl.actuation()
-        if wind is not None and drag is not None:
-            w_vel = wind.step(_DT)
+        act.rotor_thrust = act.rotor_thrust.clamp(max=_MAX_THRUST)  # motors saturate
+        sat_steps += int(bool((act.rotor_thrust >= _MAX_THRUST - 1e-6).any()))
+        w_vel = wind.step(_DT) if wind is not None else None
+        if drag is not None and w_vel is not None:
             v_rel = truth.linear_velocity - w_vel  # drag opposes the AIR-relative v
             vel_body = so3.quat_rotate(so3.quat_conjugate(truth.attitude), v_rel)
             act.body_force = drag.force(vel_body)
+        if rig is not None:
+            v_rel_p = (  # payload bluff-body drag (still air: opposes its motion)
+                -truth.payload_velocity
+                if w_vel is None
+                else w_vel - truth.payload_velocity
+            )
+            act.payload_force = quadratic_drag(v_rel_p, rig.cda)
         veh.apply_actuation(act)
         veh.commit_step()  # latch v_k for the NEXT accel finite-diff (else IMU accel=0)
         robot.write_data_to_sim()
@@ -299,20 +356,49 @@ try:
         err[k] = torch.linalg.norm(truth.position[0] - ref_pos[k])
         true_pos[k] = truth.position[0]
 
-    e = err.cpu().numpy()  # ||p - r(t)|| over the whole trajectory (the min-snap hug)
-    delta = true_pos.cpu().numpy() - pos_np  # (T, 3) true - reference
+        if rig is not None:  # swing / tension / clearance -- the break telltales
+            cable = truth.position[0] - truth.payload_position[0]
+            cosang = float((cable[2] / cable.norm().clamp_min(1e-9)).clamp(-1.0, 1.0))
+            swing = math.degrees(math.acos(cosang))
+            swing_sum += swing
+            swing_max = max(swing_max, swing)
+            tension = float(veh.tension()[0])
+            ten_min, ten_max = min(ten_min, tension), max(ten_max, tension)
+            pay_z = float(truth.payload_position[0, 2])
+            pay_min_z = min(pay_min_z, pay_z)
+            if pay_z < 0.05:
+                broke = (k, f"payload ground strike (z={pay_z:.2f} m)")
+        if float(truth.position[0, 2]) < 0.15:
+            broke = (k, "drone ground strike")
+        if float(err[k]) > 2.0:
+            broke = broke or (k, f"divergence (tracking error {float(err[k]):.2f} m)")
+        if broke is not None:
+            flown = k + 1
+            break
+
+    e = err[:flown].cpu().numpy()  # ||p - r(t)|| over the flight (the min-snap hug)
+    delta = true_pos[:flown].cpu().numpy() - pos_np[:flown]  # (T, 3) true - reference
     rms = float(np.sqrt((e**2).mean()))
     exy = float(np.sqrt((np.linalg.norm(delta[:, :2], axis=1) ** 2).mean()))
     ez = float(np.sqrt((delta[:, 2] ** 2).mean()))
     src = "the ESKF estimate" if est is not None else "ground-truth state"
-    lines.append(f"trajectory: {steps} steps ({steps * _DT:.1f}s), tracked on {src}")
+    lines.append(f"trajectory: {flown} steps ({flown * _DT:.1f}s), tracked on {src}")
     # Standard min-snap tracking metric (Mellinger & Kumar 2011; Lee et al. 2010): how
     # tightly the flown path HUGS the reference over the whole flight (no steady state).
     lines.append(
         f"tracking error: RMS {rms * 100:.1f} cm, max {e.max() * 100:.1f} cm "
-        f"(horizontal {exy * 100:.1f} cm, vertical {ez * 100:.1f} cm)"
+        f"(horizontal {exy * 100:.1f} cm, vertical {ez * 100:.1f} cm); "
+        f"thrust saturation {100.0 * sat_steps / flown:.1f}% of steps"
     )
-    print("\n".join(f"[classical_nav] {ln}" for ln in lines[-2:]), flush=True)
+    if rig is not None:
+        lines.append(
+            f"payload: swing mean/max {swing_sum / flown:.1f}/{swing_max:.1f} deg, "
+            f"tension min/max {ten_min:.2f}/{ten_max:.2f} N, "
+            f"min payload z {pay_min_z:.2f} m"
+        )
+    if broke is not None:
+        lines.append(f"BROKE at t={broke[0] * _DT:.2f} s: {broke[1]}")
+    print("\n".join(f"[classical_nav] {ln}" for ln in lines[-3:]), flush=True)
     if args.dump:
         np.savez(
             args.dump,

@@ -2,7 +2,8 @@
 
 Pins the OU gust's exact-discretization statistics (stationary mean/std for any dt,
 exponential autocorrelation), the steady-only degeneration, per-env reset isolation,
-the DR steady/gust resampling, and the quadratic drag law.
+the DR steady resampling, the quadratic drag law, and the rig spec validation +
+analytic inertia helpers the USD authoring consumes.
 """
 
 import math
@@ -10,6 +11,8 @@ import math
 import pytest
 import torch
 
+from isaacflight import State
+from isaacflight.payload import PayloadCfg, box_inertia_diag, cylinder_inertia_diag
 from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
 
@@ -122,3 +125,43 @@ def test_wind_cfg_validation():
         WindCfg(gust_tau=0.0)
     with pytest.raises(ValueError, match="steady_speed_range"):
         WindCfg(steady_speed_range=(3.0, 1.0))
+
+
+def test_payload_cfg_validation_and_derived():
+    """Rig spec: derived segment/drag quantities + loud validation."""
+    cfg = PayloadCfg()
+    assert cfg.seg_length == pytest.approx(1.0)
+    assert cfg.cda == pytest.approx(1.05 * 0.08**2)
+    quarters = PayloadCfg(segments=4)
+    assert quarters.seg_length == pytest.approx(0.25)
+    assert quarters.seg_mass == pytest.approx(0.03 / 4)
+    assert PayloadCfg(drag_area=0.02).cda == pytest.approx(1.05 * 0.02)
+    with pytest.raises(ValueError, match="payload_mass"):
+        PayloadCfg(payload_mass=0.0)
+    with pytest.raises(ValueError, match="segments"):
+        PayloadCfg(segments=0)
+    with pytest.raises(ValueError, match="drag_cd"):
+        PayloadCfg(drag_cd=-1.0)
+
+
+def test_inertia_helpers_match_closed_form():
+    """Uniform cylinder/box inertia (the fsc recipe's analytic formulas)."""
+    ixx, iyy, izz = cylinder_inertia_diag(0.03, 1.0, 0.01)
+    assert izz == pytest.approx(0.5 * 0.03 * 0.01**2)
+    assert ixx == iyy == pytest.approx(0.03 * (3.0 * 0.01**2 + 1.0) / 12.0)
+    bx, by, bz = box_inertia_diag(0.3, 0.08, 0.08, 0.08)
+    assert bx == by == bz == pytest.approx(0.3 * 2.0 * 0.08**2 / 12.0)
+
+
+def test_state_payload_fields_are_optional():
+    """State stays backward compatible: payload fields default to None."""
+    base = {
+        "position": torch.zeros(2, 3),
+        "attitude": torch.tensor([0.0, 0.0, 0.0, 1.0]).expand(2, 4),
+        "linear_velocity": torch.zeros(2, 3),
+        "angular_velocity": torch.zeros(2, 3),
+        "linear_acceleration": torch.zeros(2, 3),
+    }
+    assert State(**base).payload_position is None
+    rigged = State(**base, payload_position=torch.zeros(2, 3))
+    assert rigged.payload_position is not None and rigged.payload_velocity is None

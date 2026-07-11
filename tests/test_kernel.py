@@ -33,7 +33,7 @@ def test_kernel_imports_without_isaac():
     assert "isaaclab" not in sys.modules
     assert "isaacsim" not in sys.modules
     # the public surface is present
-    for name in ("Vehicle", "Task", "State", "Actuation"):
+    for name in ("Vehicle", "Task", "State", "Actuation", "PayloadCfg", "WindField"):
         assert hasattr(isaacflight, name)
 
 

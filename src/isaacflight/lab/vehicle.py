@@ -40,6 +40,7 @@ class ArticulationVehicle(Vehicle):
         body_name: str = "body",
         plant: Plant | None = None,
         rotor_xy: tuple[torch.Tensor, torch.Tensor] | None = None,
+        payload_body_name: str | None = None,
     ):
         """Wrap an `Articulation`.
 
@@ -55,12 +56,20 @@ class ArticulationVehicle(Vehicle):
             rotor_xy: optional airframe (rotor_x, rotor_y) [m]; if given, assert the USD
                 rotor-link order matches it on init (catches a silent link reorder that
                 would scramble force-at-links roll/pitch/yaw).
+            payload_body_name: the slung payload link (a `PayloadCfg` rig composed by
+                `isaacflight.lab.slung`); enables the `State` payload fields, the
+                `payload_force` channel, and `tension()`. None = no rig.
         """
         self._art = articulation
         self._env_origins = env_origins
         self._dt = dt
         self._plant = plant
         self._body_id = articulation.find_bodies(body_name)[0]
+        self._payload_id = (
+            articulation.find_bodies(payload_body_name)[0]
+            if payload_body_name is not None
+            else None
+        )
         # Force-at-links (favored): apply each rotor's thrust at its rotor link, so
         # PhysX forms the r x F roll/pitch -- no manual moment-arm mixing. Resolve the
         # rotor-link body_ids (multi-body USD); the combined [rotor links..., base body]
@@ -84,6 +93,11 @@ class ArticulationVehicle(Vehicle):
         """
         d = self._art.data
         acc = (d.root_lin_vel_w - self._prev_vel) / self._dt
+        payload_pos = payload_vel = None
+        if self._payload_id is not None:
+            pid = self._payload_id[0]
+            payload_pos = d.body_pos_w[:, pid] - self._env_origins
+            payload_vel = d.body_lin_vel_w[:, pid].clone()
         # position/attitude/accel are fresh tensors (subtraction / fancy-index / arith);
         # the two velocities are raw views into the data buffer, so clone them -- a
         # snapshotted State must not mutate when later physics updates the buffer.
@@ -93,6 +107,8 @@ class ArticulationVehicle(Vehicle):
             linear_velocity=d.root_lin_vel_w.clone(),
             angular_velocity=d.root_ang_vel_b.clone(),
             linear_acceleration=acc,
+            payload_position=payload_pos,
+            payload_velocity=payload_vel,
         )
 
     def commit_step(self) -> None:
@@ -127,10 +143,26 @@ class ArticulationVehicle(Vehicle):
             self._art.permanent_wrench_composer.set_forces_and_torques(
                 force.unsqueeze(1), torque.unsqueeze(1), body_ids=self._body_id
             )
+        if actuation.payload_force is not None and self._payload_id is not None:
+            # ENU WORLD force at the payload COM (wind drag). A separate composer call:
+            # `is_global` differs from the link-local rotor call above, and the two
+            # write disjoint (env, body) slots so they compose, not overwrite.
+            self._art.permanent_wrench_composer.set_forces_and_torques(
+                actuation.payload_force.unsqueeze(1),
+                body_ids=self._payload_id,
+                is_global=True,
+            )
         if actuation.joint_effort is not None:
             self._art.set_joint_effort_target(actuation.joint_effort)
         if actuation.joint_position is not None:
             self._art.set_joint_position_target(actuation.joint_position)
+
+    def tension(self) -> torch.Tensor:
+        """(N,) tether tension [N]: the incoming-joint wrench at the payload link."""
+        if self._payload_id is None:
+            raise ValueError("no payload rig (payload_body_name was not set)")
+        pid = self._payload_id[0]
+        return self._art.data.body_incoming_joint_wrench_b[:, pid, :3].norm(dim=-1)
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Clear the finite-difference accel history for the given envs.
