@@ -73,7 +73,7 @@ The **event-colored element** is the grammar's heart: the tracking FOV wedge tur
 the instant the target leaves the cone; the racing course highlights the *next* gate the hero
 is threading. It is the qualitative signal the reference shows — colocated with the number.
 
-## The two instances
+## The three instances
 
 - **Tracking** — `getting-started/rl/viz_track.py`:
   left = the perception-aware orbit of a (drifting) target — the moving reference circle, the
@@ -84,6 +84,13 @@ is threading. It is the qualitative signal the reference shows — colocated wit
   lit), the hero + trail + nose tick threading them, ghosts; right = the gates-passed
   staircase vs the batch mean; caption = `mean gates · survival · peak`. The reproducible,
   annotated counterpart to the RTX FPV clip.
+- **Slung transport** — `scripts/viz_slung.py`, fed by `slung_track --dump` (classical) or
+  `slung_eval --dump` (RL policy) — **one schema, either controller**: left = the payload's
+  reference ring + the hero climate's drone–cable–load rig in 3D, the cable/load flipping
+  green → amber past 10 cm of payload error (the event color), ghost payloads from the
+  other wind conditions; right = |payload − ref| vs the 0.2 m report gate and the hero
+  climate's full-batch RMS; caption = `calm RMS · hero-climate RMS · survival`. The
+  classical-vs-RL scoreboard, animated.
 
 ![racing headline — viz_race.py on a real figure-8 rollout](media/race.gif)
 

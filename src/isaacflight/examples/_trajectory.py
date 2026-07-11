@@ -10,6 +10,35 @@ import minsnap_trajectories as ms
 import numpy as np
 
 
+def circle(
+    dt: float,
+    radius: float = 1.5,
+    lap_s: float = 8.0,
+    alt: float = 1.0,
+    laps: int = 2,
+    center: tuple[float, float] = (0.0, 0.0),
+):
+    """Analytic x-y circle at `alt`: the slung-payload reference (the PAYLOAD's ring).
+
+    Starts at angle 0 -- (cx + r, cy, alt) moving +y -- and runs `laps` laps of
+    `lap_s` seconds. Returns (ts, pos, vel, acc), each (T, 3) numpy in ENU sampled at
+    `dt`; the derivatives are closed-form (a = -w^2 (p - c)), so the feed-forward
+    chain is exact rather than spline-fit.
+    """
+    omega = 2.0 * np.pi / lap_s
+    ts = np.arange(0.0, laps * lap_s + dt / 2, dt)
+    th = omega * ts
+    cx, cy = center
+    zeros = np.zeros_like(th)
+    pos = np.stack(
+        [cx + radius * np.cos(th), cy + radius * np.sin(th), np.full_like(th, alt)],
+        axis=-1,
+    )
+    vel = radius * omega * np.stack([-np.sin(th), np.cos(th), zeros], axis=-1)
+    acc = -radius * omega**2 * np.stack([np.cos(th), np.sin(th), zeros], axis=-1)
+    return ts, pos, vel, acc
+
+
 def split_s(dt: float):
     """Min-snap Split-S: fly +x high, descending half-loop, exit -x low.
 

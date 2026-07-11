@@ -2,12 +2,14 @@
 
 The composed rig must behave like the mechanics it models: pendulum period, hover
 tension, end-to-end mass split, and a wind path that injects nothing when disabled
-(`scripts/validate_slung.py`). Deselected by default;
+(`scripts/validate_slung.py`); the classical circle-tracking report must keep its
+no-wind payload RMS under the gate (`examples.slung_track`). Deselected by default;
 run with `pytest -m integration` after `uv sync --group isaaclab`, on a GPU host.
 """
 
 import os
 from pathlib import Path
+import re
 import subprocess  # noqa: S404
 import sys
 
@@ -36,3 +38,21 @@ def _run(*cmd: str) -> int:
 def test_slung_physics_validation():
     """Pendulum period, hover tension, PD hover thrust, wind-off parity."""
     assert _run("scripts/validate_slung.py") == 0
+
+
+def test_slung_track_no_wind_gate(tmp_path):
+    """The classical circle-tracking baseline holds its no-wind payload RMS gate."""
+    out = tmp_path / "track.txt"
+    code = _run(
+        "-m",
+        "isaacflight.examples.slung_track",
+        "--seeds",
+        "2",
+        "--laps",
+        "1",
+        f"--out={out}",
+    )
+    verdict = out.read_text() if out.exists() else "(no verdict written)"
+    assert code == 0, verdict
+    m = re.search(r"no-wind rms=([\d.]+)", verdict)
+    assert m is not None and float(m[1]) < 0.2, verdict

@@ -41,3 +41,22 @@ def test_log_dir_for_uses_run_name(tmp_path):
     """log_dir_for honors an explicit log_root and appends run_name."""
     cfg = load_run_cfg([f"log_root={tmp_path}", "run_name=demo"])
     assert log_dir_for(cfg) == tmp_path / "demo"
+
+
+def test_circle_trajectory_derivatives_are_consistent():
+    """circle(): closed-form vel/acc match finite differences of pos; ring geometry."""
+    import numpy as np
+
+    from isaacflight.examples._trajectory import circle
+
+    dt = 0.01
+    ts, pos, vel, acc = circle(dt, radius=1.5, lap_s=8.0, alt=1.0, laps=1)
+    assert ts.shape[0] == pos.shape[0] == vel.shape[0] == acc.shape[0]
+    r = np.linalg.norm(pos[:, :2], axis=-1)
+    assert np.allclose(r, 1.5, atol=1e-9) and np.allclose(pos[:, 2], 1.0)
+    v_fd = np.gradient(pos, dt, axis=0)
+    a_fd = np.gradient(vel, dt, axis=0)
+    assert np.abs(v_fd[2:-2] - vel[2:-2]).max() < 1e-3
+    assert np.abs(a_fd[2:-2] - acc[2:-2]).max() < 1e-3
+    # closing a lap: the last sample returns to the start
+    assert np.linalg.norm(pos[-1] - pos[0]) < 1e-6
