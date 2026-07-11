@@ -23,8 +23,9 @@ DirectRLEnv + batch-native tensor API). Read this before editing.
   index). The group needs **numpy<2** — core numpy/scipy stay unpinned so Sim 5.1 governs.
 - **Run an example**:
   `env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -m isaacflight.examples.classical_nav [--headless]`
-- **Lint**: `uvx ruff@0.9.0 check <files>`; the prek pre-commit hook runs ruff **0.15.12**
-  (88 cols, google docstrings, preview). Keep everything ruff-clean.
+- **Lint**: `ruff check <files>` — ONE ruff: the system binary matches the prek hook's
+  pinned rev (v0.15.12, `.pre-commit-config.yaml`; 88 cols, google docstrings, preview),
+  so dev lint and the commit gate can never disagree. Keep everything ruff-clean.
 - **Type checker is `ty`** (`ty.toml` + `scripts/gen_isaac_lsp.py` for the `.lsp/` overlay,
   rebuilt after each `uv sync`). IDE "could not resolve isaaclab/torch" errors are expected
   noise — the LSP doesn't see the uv venv.

@@ -80,6 +80,21 @@ Running the parameter sweep
 uv run --group isaaclab python -m isaacflight.examples.classical_sweep
 ```
 
+Stressing the same controller with the aero options — a wind field, a cable-slung
+load (section 3), or both. The saddle breaks the swept tuning near 0.3 kg via swing
+resonance, so probe upward from light loads:
+
+```bash
+# 6 m/s steady wind + 1.5 m/s gusts (OQCRL rotor drag on the air-relative velocity)
+uv run --group isaaclab python -m isaacflight.examples.classical_nav --wind 6 --gust 1.5
+
+# hang a 0.2 kg load on the 1 m cable (the circuit lifts itself to clear the load)
+uv run --group isaaclab python -m isaacflight.examples.classical_nav --payload_mass 0.2
+
+# both: the 0.3 kg recipe load in a 3 m/s breeze -- watch it break
+uv run --group isaaclab python -m isaacflight.examples.classical_nav --payload --wind 3 --gust 1
+```
+
 ## 2 · Train RL policies in parallel
 
 ![a policy threading isaac-drone-racing's figure-8 gate course](docs/media/race.gif)
@@ -213,6 +228,10 @@ uv run --group isaaclab python -u -m isaacflight.examples.race_train \
 uv run --group isaaclab python -u -m isaacflight.examples.slung_eval \
     task=payload_track run_name=payload agent.obs_normalization=true
 ```
+
+The single-drone classical demo flies the same rig on the aggressive saddle —
+`classical_nav --payload_mass 0.2 --wind 3` and friends (section 1) probe where the
+swept tuning breaks.
 
 Composing the rig is two config fields on the env — it works under any task
 (`env.payload=true` hangs the load under a hover or race policy, for instance):
