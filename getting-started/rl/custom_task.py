@@ -2,9 +2,10 @@
 
 This lives in the DOWNSTREAM project, not in isaacflight. It subclasses the public
 `Task` ABC and is hosted by `LabVectorizedEnv` through `cfg.task_factory` (see
-`train_hover.py`) — the kernel runner never names or imports it. Note `OBS_DIM = 10`
-(not the built-in `HoverTask`'s 13): the env sizes its observation space from THIS
-number automatically, so a custom task and its obs width can't drift apart.
+`train_by_hand.py`) — the kernel runner never names or imports it. Note `OBS_DIM = 10`
+(not the reference hover's 13, `tasks/hover.py`): the env sizes its observation
+space from THIS number automatically, so a task and its obs width can't drift
+apart.
 """
 
 from __future__ import annotations

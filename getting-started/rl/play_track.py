@@ -42,7 +42,7 @@ from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
-from track_task import PerceptionTrackTask  # noqa: E402  our Task, as in train_track.py
+from track_task import PerceptionTrackTask  # noqa: E402  our project-local Task
 
 
 def _latest_ckpt(log_dir: Path) -> Path:
@@ -56,7 +56,7 @@ def _latest_ckpt(log_dir: Path) -> Path:
 log_dir = Path(args.log_dir).resolve()
 ckpt = Path(args.checkpoint) if args.checkpoint else _latest_ckpt(log_dir)
 
-# Same env + agent architecture as train_track.py, so the checkpoint loads cleanly.
+# Same env + agent architecture the trainer used, so the checkpoint loads cleanly.
 env_cfg = LabVectorizedEnvCfg()
 env_cfg.scene.num_envs = args.num_envs
 env_cfg.sim.device = args.device

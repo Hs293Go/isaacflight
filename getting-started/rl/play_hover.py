@@ -1,6 +1,6 @@
 """Roll out a trained isaacflight hover policy and report the held-hover distance.
 
-Downstream-consumer counterpart to `train_hover.py`, public API only: loads the latest
+Downstream-consumer counterpart to `train_by_hand.py`, public API only: loads the latest
 rsl_rl checkpoint, runs the deterministic inference policy on a fresh batch of hover
 envs, and reports the mean distance to the target over the whole rollout (all envs, all
 steps -- including the spawn transient, so it is not a cherry-picked best rollout).
@@ -54,12 +54,14 @@ def _latest_ckpt(log_dir: Path) -> Path:
 log_dir = Path(args.log_dir).resolve()
 ckpt = Path(args.checkpoint) if args.checkpoint else _latest_ckpt(log_dir)
 
-# Same env + agent architecture as train_hover.py, so the checkpoint loads cleanly.
+# Same env + agent architecture as train_by_hand.py, so the checkpoint loads cleanly.
 env_cfg = LabVectorizedEnvCfg()
 env_cfg.scene.num_envs = args.num_envs
 env_cfg.sim.device = args.device
 env_cfg.seed = args.seed
-env_cfg.task_factory = lambda n, d: SimpleHoverTask(n, d)  # same Task as train_hover.py
+env_cfg.task_factory = lambda n, d: SimpleHoverTask(
+    n, d
+)  # same Task as train_by_hand.py
 env = RslRlVecEnvWrapper(LabVectorizedEnv(env_cfg))
 
 agent_cfg = RslRlOnPolicyRunnerCfg(

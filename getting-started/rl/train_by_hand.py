@@ -1,15 +1,18 @@
-"""Train a PPO hover policy on isaacflight -- downstream-consumer walkthrough.
+"""Hand-rolled PPO trainer -- kept to show you the FULL rsl_rl wiring, once.
 
-A self-contained client of `isaacflight` that uses ONLY the public API. It boots Isaac
-Sim, injects OUR own `SimpleHoverTask` (defined in `custom_task.py`) into the public
-`LabVectorizedEnv` via `cfg.task_factory` -- proof that the kernel runner needs no
-knowledge of the task -- hand-writes the rsl_rl PPO agent config (the same values
-isaacflight's in-tree `examples._builders.make_agent_cfg` produces, spelled out because
-a real client can't reach that private helper), and trains with `OnPolicyRunner`.
-Checkpoints land under `--log_dir`.
+The normal path is the packaged trainer, which hosts any task on the contract:
+
+    uv run --group isaaclab isaacflight-train task=hover run_name=hover
+    uv run --group isaaclab isaacflight-train task=custom_task:SimpleHoverTask
+
+This file is the ONE deliberately hand-rolled copy: it boots Isaac, injects
+`SimpleHoverTask` (custom_task.py) via the public `cfg.task_factory`, and spells out
+the complete rsl_rl agent config -- the same values the packaged trainer produces --
+so when you need a custom PPO variant, training callbacks, or a different RL library,
+THIS is the wiring you fork. Checkpoints land under `--log_dir`.
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-        python -u train_hover.py --headless --iterations 50 --num_envs 4096
+        python -u train_by_hand.py --headless --iterations 50 --num_envs 4096
 """
 
 import argparse
@@ -17,7 +20,9 @@ from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
-parser = argparse.ArgumentParser(description="Train a PPO hover policy on isaacflight")
+parser = argparse.ArgumentParser(
+    description="Hand-rolled PPO trainer (the packaged path is isaacflight-train)"
+)
 parser.add_argument("--num_envs", type=int, default=4096, help="parallel envs")
 parser.add_argument("--iterations", type=int, default=50, help="PPO iterations")
 parser.add_argument("--seed", type=int, default=42, help="RNG seed")

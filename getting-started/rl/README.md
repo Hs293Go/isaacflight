@@ -20,11 +20,11 @@ getting-started/rl/
 ├── .python-version    # 3.11 (Isaac Sim 5.1 / Isaac Lab 2.3.x is cp311)
 │                      # --- Tier 1: hover ---
 ├── custom_task.py     # OUR Task (public Task ABC, OBS_DIM=10) -- the "your own problem" bit
-├── train_hover.py     # boot Isaac -> inject SimpleHoverTask via task_factory -> PPO -> save
+├── train_by_hand.py   # the ONE hand-rolled rsl_rl trainer (fork it when you need to)
 ├── play_hover.py      # load the checkpoint -> roll out -> report mean held-hover distance
+├── tasks/hover.py     # the reference hover, discovered BY NAME: isaacflight-train task=hover
 │                      # --- Tier 2: target tracking ---
 ├── track_task.py      # PerceptionTrackTask: orbit + keep the target in the camera FOV
-├── train_track.py     # inject it -> PPO (+ --resume for curriculum chaining)
 ├── play_track.py      # roll out -> contour/lag/FOV metrics (+ --dump for the GIF)
 ├── viz_track.py       # dumped .npz -> annotated GIF (Isaac-free matplotlib)
 └── media/             # track.gif (static; the drifting GIF ships in docs/media/)
@@ -89,14 +89,19 @@ env_cfg.task_factory = lambda n, d: SimpleHoverTask(n, d)
 ## Train + play
 
 ```bash
+# The packaged trainer, hosting YOUR task by import path (checkpoints -> train_out/hover/):
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-    python -u train_hover.py --headless --iterations 50 --num_envs 4096
+    isaacflight-train task=custom_task:SimpleHoverTask run_name=hover agent.max_iterations=50
+# ... or the relocated reference hover, discovered by NAME from tasks/:
+#   isaacflight-train task=hover run_name=hover
+# ... or the hand-rolled wiring (same checkpoints dir):
+#   python -u train_by_hand.py --headless --iterations 50 --num_envs 4096
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
     python -u play_hover.py --headless
 ```
 
-`train_hover.py` injects `SimpleHoverTask`, scales the batch, picks the device, and
-hand-writes the PPO agent config; checkpoints land in `train_out/hover/`. `play_hover.py`
+The packaged trainer hosts the injected task; `train_by_hand.py` spells the same PPO
+wiring out by hand (fork it when you outgrow the packaged path). `play_hover.py`
 reports the mean distance to the hover target over the rollout with a `held(<0.5m)` verdict
 (all envs, all steps — not a cherry-picked best). The **positive-dominant reward** lesson
 lives in `custom_task.py` and carries straight into Tier 2.
@@ -166,13 +171,14 @@ through `cfg.task_factory` — the kernel never names it.
 
 ```bash
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-    python -u train_track.py --headless --iterations 300 --num_envs 4096
+    isaacflight-train task=track_task:PerceptionTrackTask run_name=track \
+    agent.obs_normalization=true agent.max_iterations=300
 ```
 
-`train_track.py` injects `PerceptionTrackTask`, scales the batch, and hand-writes the
-rsl_rl PPO agent config (obs normalization on — the obs mixes world-frame errors with
-body-frame signals; `gamma=0.999` for a full-episode regulation task). Precision tracking
-benefits from ~2× the iterations: pass `--resume <ckpt>` to continue a prior run, chaining
+The packaged trainer hosts `PerceptionTrackTask` by import path (obs normalization on —
+the obs mixes world-frame errors with body-frame signals; `gamma=0.999` for a
+full-episode regulation task). Precision tracking
+benefits from ~2× the iterations: pass `agent.resume=<ckpt>` to continue a run, chaining
 two 300-iter runs into ~600 (`model_598.pt` was the best static checkpoint). The target's
 drift-speed **curriculum** ramps 0 → 0.5 m/s over the run; warm-start from the static
 policy (`--resume model_598.pt`) so the drift = 0 stage begins already expert.
