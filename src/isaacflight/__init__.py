@@ -39,6 +39,7 @@ from isaacflight.state import State
 from isaacflight.task import Task, TaskFactory
 from isaacflight.tasks import HoverTask, RaceTask
 from isaacflight.vehicle import Vehicle
+from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
 __all__ = [
     "Actuation",
@@ -74,6 +75,9 @@ __all__ = [
     "TaskFactory",
     "VectorizedRunner",
     "Vehicle",
+    "WindCfg",
+    "WindField",
     "conversions",
+    "quadratic_drag",
     "so3",
 ]

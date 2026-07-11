@@ -19,6 +19,7 @@ the control ceiling (best achievable tracking with perfect feedback).
 """
 
 import argparse
+import math
 from pathlib import Path
 from typing import cast
 
@@ -31,6 +32,12 @@ parser.add_argument(
     action=argparse.BooleanOptionalAction,
     default=True,
     help="fly on the ESKF estimate (--no-estimator flies on the true state)",
+)
+parser.add_argument(
+    "--wind", type=float, default=0.0, help="steady wind speed [m/s], blowing +x (ENU)"
+)
+parser.add_argument(
+    "--gust", type=float, default=0.0, help="OU gust std [m/s] (tau 1 s) atop --wind"
 )
 parser.add_argument("--out", default=None, help="verdict mirror (console-only default)")
 parser.add_argument("--dump", default=None, help="save ts/ref/true/err to .npz")
@@ -58,12 +65,16 @@ from isaacflight import (  # noqa: E402
     MagnetometerNoiseConfig,
     PDController,
     State,
+    WindCfg,
+    WindField,
+    so3,
 )
 from isaacflight.assets import asset_path  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.examples._trajectory import saddle  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402
+from isaacflight.quadrotor import BodyDrag  # noqa: E402
 
 _USD = args.usd or str(asset_path("racer.usd"))
 
@@ -74,6 +85,13 @@ _GPS_HZ = 100.0  # GPS/correct rate [Hz]. Correcting every step is fine WITH R i
 # responsive (stable) AND smooth. Sparse GPS dead-reckons between fixes so the velocity
 # lags and the closed loop wanders. So inflate R, don't slow the GPS.
 _HOME_LAT, _HOME_LON = 47.4, 8.5  # deg (default home) for the WMM field
+_G = 9.81
+# Racer aero for the wind option: OQCRL's 5-inch rotor drag (isaac-drone-racing
+# `dynamics.PARAMS_5INCH`: drag accel = -k_i * v_body_i * sum(W)), evaluated at the
+# hover rotor speed -- k_w * sum(W^2) = g at hover, so sum(W)_hover = 2*sqrt(g/k_w) --
+# and scaled by the craft mass into a linear body-FLU drag [N/(m/s)]. The rotor-drag
+# model has no z term. Applied against the AIR-relative velocity when wind is on.
+_KX, _KY, _KW = 4.85e-5, 7.28e-5, 2.49e-6  # OQCRL params_5inch
 
 
 # With the estimator optional, its sensor suite (IMU + GPS + compass) and predict/
@@ -228,6 +246,19 @@ try:
         body_name="body",
     )
 
+    # Optional wind: a steady + OU-gust field, felt through the OQCRL rotor drag on
+    # the AIR-relative velocity (a force model; off by default, so the still-air
+    # baseline stays byte-identical to the documented numbers).
+    wind = drag = None
+    if args.wind > 0.0 or args.gust > 0.0:
+        wind = WindField(
+            WindCfg(steady=(args.wind, 0.0, 0.0), gust_std=args.gust), n, args.device
+        )
+        w_sum_hover = 2.0 * math.sqrt(_G / _KW)  # sum of the 4 hover rotor speeds
+        drag = BodyDrag(
+            linear=(mass * _KX * w_sum_hover, mass * _KY * w_sum_hover, 0.0)
+        ).to(args.device)
+
     veh.commit_step()
     init = veh.read_state()
 
@@ -237,6 +268,11 @@ try:
     lines.append(
         f"booted: mass={mass:.4f} kg, inertia_diag={inertia_str} feedback={fb}"
     )
+    if wind is not None:
+        lines.append(
+            f"wind: steady {args.wind:.1f} m/s +x, gusts {args.gust:.1f} m/s "
+            "(OQCRL 5-inch rotor drag at hover)"
+        )
 
     # Track the trajectory: set the per-step reference (pos + vel/accel feed-forward),
     # estimate, control, and log the TRUE tracking error ||p - r(t)|| (on truth).
@@ -249,7 +285,13 @@ try:
         # per-step reference + feed-forward (trajectory track)
         ctl.set_reference(ref_pos[k], ref_vel[k], ref_acc[k], ref_omega[k])
         ctl.update_state(state_feedback)
-        veh.apply_actuation(ctl.actuation())
+        act = ctl.actuation()
+        if wind is not None and drag is not None:
+            w_vel = wind.step(_DT)
+            v_rel = truth.linear_velocity - w_vel  # drag opposes the AIR-relative v
+            vel_body = so3.quat_rotate(so3.quat_conjugate(truth.attitude), v_rel)
+            act.body_force = drag.force(vel_body)
+        veh.apply_actuation(act)
         veh.commit_step()  # latch v_k for the NEXT accel finite-diff (else IMU accel=0)
         robot.write_data_to_sim()
         sim.step()
