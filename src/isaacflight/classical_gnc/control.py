@@ -210,7 +210,7 @@ class PDController(Backend):
         velocity: torch.Tensor | tuple[float, float, float] | None = None,
         acceleration: torch.Tensor | tuple[float, float, float] | None = None,
         body_rate: torch.Tensor | tuple[float, float, float] | None = None,
-        yaw: float | None = None,
+        yaw: torch.Tensor | float | None = None,
     ) -> None:
         """Set the full tracking reference: position + feed-forward terms + yaw.
 

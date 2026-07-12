@@ -158,7 +158,8 @@ def run_sweep(
     n_envs: int = 4096, seed: int = 0, rec_k: int = 0, showcase: bool = False
 ) -> dict:
     """Sweep N (ESKF, PD) gains tracking the saddle; return RMS scores + argmin."""
-    ts, pos, vel, acc, omega = saddle(_DT)  # the shared min-snap saddle circuit (numpy)
+    refs = saddle(_DT)  # the shared min-snap saddle circuit (numpy)
+    ts, pos, vel, acc, omega = refs.ts, refs.pos, refs.vel, refs.acc, refs.body_rates
     r0, v0 = pos[0], vel[0]
     cfg = LabVectorizedEnvCfg()  # task_factory=None -> task-less (physics-only) env
     cfg.observation_space = 1  # dummy obs width (task-less; obs is zeroed)

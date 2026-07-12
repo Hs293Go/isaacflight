@@ -186,7 +186,8 @@ class _SlungEnv(LabVectorizedEnv):
 def run_track(seeds: int, laps: int, seed: int, rec: bool) -> tuple[dict, dict]:
     """Fly the sweep; return (per-condition table rows, raw arrays for --dump)."""
     rig = PayloadCfg()
-    ts, r_p, v_p, a_p = circle(_DT, radius=_RADIUS, lap_s=_LAP_S, alt=_ALT, laps=laps)
+    refs = circle(_DT, radius=_RADIUS, lap_s=_LAP_S, alt=_ALT, laps=laps)
+    ts, r_p, v_p, a_p = refs.ts, refs.pos, refs.vel, refs.acc
     # Quasi-static flat-output map: tension direction from the load's net accel.
     q = a_p + np.array([0.0, 0.0, _G])
     q_hat = q / np.linalg.norm(q, axis=-1, keepdims=True)

@@ -34,6 +34,12 @@ parser.add_argument(
     help="fly on the ESKF estimate (--no-estimator flies on the true state)",
 )
 parser.add_argument(
+    "--trajectory",
+    choices=["saddle", "circle", "figure8"],
+    default="saddle",
+    help="reference trajectory (default: saddle)",
+)
+parser.add_argument(
     "--wind", type=float, default=0.0, help="steady wind speed [m/s], blowing +x (ENU)"
 )
 parser.add_argument(
@@ -85,7 +91,7 @@ from isaacflight import (  # noqa: E402
     so3,
 )
 from isaacflight.assets import asset_path  # noqa: E402
-from isaacflight.classical_gnc.trajectory import saddle  # noqa: E402
+from isaacflight.classical_gnc.trajectory import circle, figure_8, saddle  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.slung import author_slung_rig  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
@@ -210,7 +216,13 @@ try:
             **({} if args.payload_mass is None else {"payload_mass": args.payload_mass})
         )
     # generate the closed circuit inline (pos/vel/accel + flatness body-rate ff)
-    ts_np, pos_np, vel_np, acc_np, omega_np = saddle(_DT)
+    match args.trajectory:
+        case "saddle":
+            ts_np, pos_np, vel_np, acc_np, omega_np, yaw_np = saddle(_DT)
+        case "circle":
+            ts_np, pos_np, vel_np, acc_np, omega_np, yaw_np = circle(_DT)
+        case "figure8":
+            ts_np, pos_np, vel_np, acc_np, omega_np, yaw_np = figure_8(_DT)
     if rig is not None:
         # The saddle's Split-S bottoms sit at 1.0 m -- exactly one cable length. Lift
         # the whole circuit so the LOAD clears the ground; feed-forwards are unchanged
@@ -226,6 +238,7 @@ try:
     ref_vel = torch.tensor(vel_np, dtype=torch.float32, device=args.device)
     ref_acc = torch.tensor(acc_np, dtype=torch.float32, device=args.device)
     ref_omega = torch.tensor(omega_np, dtype=torch.float32, device=args.device)
+    ref_yaw = torch.tensor(yaw_np, dtype=torch.float32, device=args.device)
     steps = ref_pos.shape[0]
     r0, v0 = pos_np[0], vel_np[0]  # spawn ON the circuit, MOVING at r'(0) (knot tied)
     spawn = (float(r0[0]), float(r0[1]), float(r0[2]))
@@ -331,7 +344,7 @@ try:
         state_feedback = est.step(truth) if est is not None else truth
 
         # per-step reference + feed-forward (trajectory track)
-        ctl.set_reference(ref_pos[k], ref_vel[k], ref_acc[k], ref_omega[k])
+        ctl.set_reference(ref_pos[k], ref_vel[k], ref_acc[k], ref_omega[k], ref_yaw[k])
         ctl.update_state(state_feedback)
         act = ctl.actuation()
         act.rotor_thrust = act.rotor_thrust.clamp(max=_MAX_THRUST)  # motors saturate

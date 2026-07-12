@@ -74,7 +74,8 @@ def test_circle_trajectory_derivatives_are_consistent():
     from isaacflight.classical_gnc.trajectory import circle
 
     dt = 0.01
-    ts, pos, vel, acc = circle(dt, radius=1.5, lap_s=8.0, alt=1.0, laps=1)
+    refs = circle(dt, radius=1.5, lap_s=8.0, alt=1.0, laps=1)
+    ts, pos, vel, acc = refs.ts, refs.pos, refs.vel, refs.acc
     assert ts.shape[0] == pos.shape[0] == vel.shape[0] == acc.shape[0]
     r = np.linalg.norm(pos[:, :2], axis=-1)
     assert np.allclose(r, 1.5, atol=1e-9) and np.allclose(pos[:, 2], 1.0)
