@@ -40,7 +40,7 @@ import math  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import Actuation, PayloadCfg, WindCfg  # noqa: E402
-from isaacflight.control import PDController  # noqa: E402
+from isaacflight.classical_gnc.control import PDController  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
 _G = 9.81

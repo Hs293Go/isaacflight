@@ -50,8 +50,8 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import Actuation, PayloadCfg, WindCfg, WindField  # noqa: E402
-from isaacflight.control import PDController  # noqa: E402
-from isaacflight.examples._trajectory import circle  # noqa: E402
+from isaacflight.classical_gnc.control import PDController  # noqa: E402
+from isaacflight.classical_gnc.trajectory import circle  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
 _DT = 0.01  # 100 Hz control/physics (the env's sim dt)

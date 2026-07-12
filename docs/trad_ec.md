@@ -18,7 +18,7 @@ flowchart LR
     two separable, testable pieces joined only by a `State` — swap the ESKF for a different
     filter, or the PD controller for an INDI law, without touching the other.
 
-## The estimator — [`Eskf`][isaacflight.eskf.Eskf]
+## The estimator — [`Eskf`][isaacflight.classical_gnc.eskf.Eskf]
 
 An **error-state Kalman filter** (15-D) that fuses a high-rate IMU with a low-rate position fix.
 The nominal state it tracks is position, orientation, velocity, and the accelerometer/gyroscope
@@ -51,7 +51,7 @@ est = eskf.state()                      # the estimated State the controller con
       needed for anything that turns. The ESKF is currently single-instance (single vehicle /
       SITL); a batched version is future work.
 
-## The controller — [`PDController`][isaacflight.control.PDController]
+## The controller — [`PDController`][isaacflight.classical_gnc.control.PDController]
 
 A two-loop geometric controller (Lee et al.): an outer position/velocity loop picks a desired
 thrust and attitude; an inner attitude loop drives the SO(3) error to zero. It is a `Backend`,

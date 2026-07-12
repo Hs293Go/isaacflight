@@ -85,8 +85,8 @@ from isaacflight import (  # noqa: E402
     so3,
 )
 from isaacflight.assets import asset_path  # noqa: E402
+from isaacflight.classical_gnc.trajectory import saddle  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
-from isaacflight.examples._trajectory import saddle  # noqa: E402
 from isaacflight.lab.slung import author_slung_rig  # noqa: E402
 from isaacflight.lab.vehicle import ArticulationVehicle  # noqa: E402
 from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402

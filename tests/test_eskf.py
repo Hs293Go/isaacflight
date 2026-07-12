@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import torch
 
-from isaacflight.eskf import Eskf, EskfConfig
+from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
 
 _G = 9.81
 _IDENT = torch.tensor([0.0, 0.0, 0.0, 1.0])

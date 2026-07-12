@@ -17,8 +17,8 @@ import time
 import torch
 
 from isaacflight import so3
-from isaacflight.control import PDController
-from isaacflight.eskf import Eskf, EskfConfig
+from isaacflight.classical_gnc.control import PDController
+from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
 from isaacflight.motor import InstantMotor
 from isaacflight.quadrotor import Quadrotor
 from isaacflight.state import State

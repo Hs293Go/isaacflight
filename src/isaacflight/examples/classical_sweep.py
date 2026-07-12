@@ -49,9 +49,9 @@ from pathlib import Path  # noqa: E402
 
 import torch  # noqa: E402
 
-from isaacflight.control import PDController  # noqa: E402
-from isaacflight.eskf import Eskf, EskfConfig  # noqa: E402
-from isaacflight.examples._trajectory import saddle  # noqa: E402
+from isaacflight.classical_gnc.control import PDController  # noqa: E402
+from isaacflight.classical_gnc.eskf import Eskf, EskfConfig  # noqa: E402
+from isaacflight.classical_gnc.trajectory import saddle  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402
 from isaacflight.sensors import (  # noqa: E402

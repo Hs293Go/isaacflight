@@ -73,7 +73,7 @@ sync.
 
 ### Throttle remap + motor permutation
 
-PX4's `HIL_ACTUATOR_CONTROLS.controls[i]` are `[0, 1]` throttles. The backend reorders them by
+PX4's `HIL_ACTUATOR_CONTROLS.classical_gnc.controls[i]` are `[0, 1]` throttles. The backend reorders them by
 `motor_order` (PX4 motor index → airframe rotor index) and remaps `action = 2·throttle − 1`,
 clamped to `[-1, 1]`. During **warmup** (before PX4 commands) it idles the motors at `−1`. In the
 `sitl_hover` example `motor_order` is the identity, because the `Quadrotor` rotors are defined in

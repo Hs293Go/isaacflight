@@ -71,7 +71,7 @@ def test_circle_trajectory_derivatives_are_consistent():
     """circle(): closed-form vel/acc match finite differences of pos; ring geometry."""
     import numpy as np
 
-    from isaacflight.examples._trajectory import circle
+    from isaacflight.classical_gnc.trajectory import circle
 
     dt = 0.01
     ts, pos, vel, acc = circle(dt, radius=1.5, lap_s=8.0, alt=1.0, laps=1)

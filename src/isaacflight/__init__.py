@@ -15,8 +15,8 @@ Vehicle=Articulation, Sensor, Backend, Actuation, Task, Runner — all batched.
 from isaacflight import conversions, so3
 from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
-from isaacflight.control import PDController
-from isaacflight.eskf import Eskf, EskfConfig
+from isaacflight.classical_gnc.control import PDController
+from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
 from isaacflight.payload import PayloadCfg
 from isaacflight.quadrotor import BodyDrag, Quadrotor
