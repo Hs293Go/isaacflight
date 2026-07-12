@@ -268,6 +268,16 @@ try:
     # SourceOne racer rotor layout (CAD arm offsets) for the control allocation.
     rotor_x = (-0.1008, 0.1008, -0.1008, 0.1008)
     rotor_y = (-0.0766, -0.0766, 0.0766, 0.0766)
+    # Attitude gains: the saddle-swept set softens the attitude loop to ~6.3 rad/s
+    # (sqrt(kr)) -- fine for the bare craft, but that sits ON the slung rig's ~4 rad/s
+    # free-support pendulum mode, and the tilt-realization lag there flips the swing
+    # damping NEGATIVE: with a load, every sustained trajectory diverges (measured:
+    # figure-8 hits 97 deg swing / 136 N snap loads and breaks; the stock ~11 rad/s
+    # attitude loop flies the same run at 8 deg swing / 3 cm RMS). A slung load
+    # demands inner-loop/pendulum bandwidth separation, so the rig keeps the stock
+    # attitude gains; the bare craft keeps the sweep's.
+    kr = (120.0, 120.0, 40.0) if rig is not None else (40.0, 40.0, 20.0)
+    kw = (16.0, 16.0, 8.0) if rig is not None else (8.0, 8.0, 4.0)
     ctl = PDController(
         rotor_x=rotor_x,
         rotor_y=rotor_y,
@@ -284,8 +294,8 @@ try:
         kp=(3.15, 3.15, 7.89),
         kv=(5.90, 5.90, 11.80),
         ki=(0.1, 0.1, 0.1),
-        kr=(40.0, 40.0, 20.0),
-        kw=(8.0, 8.0, 4.0),
+        kr=kr,
+        kw=kw,
         tilt_limit=False,  # the saddle's feed-forward needs up to ~28 deg tilt
     ).to(args.device)
     veh = ArticulationVehicle(
