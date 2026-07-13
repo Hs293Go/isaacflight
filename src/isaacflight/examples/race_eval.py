@@ -1,43 +1,48 @@
-"""Survival eval: IDR's `eval_compare` protocol, for a head-to-head robustness number.
+"""[report|demo] Survival eval on IDR's `eval_compare` protocol -- and the RTX view.
 
 Runs one episode horizon over N random spawns and, per env, freezes the gate count at
 FIRST outcome -- a crash (termination) captures gates-until-crash, reaching the horizon
 (truncation) captures full-episode gates. Reports mean gates, survival rate (fraction
 that truncated without crashing), mean episode length, and peak gates (best single env)
 -- the survival triple compares directly to IDR's `isaacracelab.eval_compare` (e.g. its
-51 gates / 97% survival GPU racer). The sole race reporter -- headless-only (watch
-`race_demo` for the visuals).
+51 gates / 97% survival GPU racer).
+
+ONE program, three outputs (watching and scoring are the same rollout):
+  * headless (`--headless`)   -- the pure report, for CI and tables;
+  * windowed (default)        -- the SAME rollout rendered live, gate frames drawn at
+    every env (green start gate, racing-orange rest); scoring freezes at each env's
+    first outcome as always, then the grid keeps flying respawned laps to the horizon
+    for the show. Keep `play.num_envs` modest windowed (~16; hundreds hang the
+    viewport). Close the window to stop -- the report prints over what flew;
+  * `--dump race.npz`         -- geometry for the Isaac-free renderer
+    (`scripts/viz_race.py race.npz media/race.gif`; docs/visualization.md).
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
         isaacflight.examples.race_eval task=race run_name=race_gf \
-        play.num_envs=256 env.episode_length_s=12
-
-Add ``--dump race.npz`` to record geometry, then render it Isaac-free into the headline
-GIF (the shared visualization grammar, docs/visualization.md):
-
-    env -u PYTHONPATH uv run python scripts/viz_race.py race.npz media/race.gif
+        play.num_envs=256 env.episode_length_s=12 --headless
 """
 
 import argparse
+import math
 import os
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
-parser = argparse.ArgumentParser(description="Survival eval (IDR protocol)")
+parser = argparse.ArgumentParser(description="Survival eval (IDR protocol) + showcase")
 parser.add_argument("--dump", default="", help="dump geometry .npz for viz_race")
 parser.add_argument("--dump_envs", type=int, default=6, help="envs to record for viz")
 AppLauncher.add_app_launcher_args(parser)
 args, overrides = parser.parse_known_args()
-# Headless-only reporter: a windowed run renders every one of the N eval envs each step
-# (hangs for N in the hundreds); the visual counterpart is `race_demo`. Force it.
-args.headless = True
 
 app_launcher = AppLauncher(args)
 sim_app = app_launcher.app
 
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: E402
+from isaacsim.core.utils.prims import define_prim, get_prim_at_path  # noqa: E402
+from isaacsim.core.utils.stage import get_current_stage  # noqa: E402
 import numpy as np  # noqa: E402
+from pxr import Gf, UsdGeom  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 import torch  # noqa: E402
 
@@ -52,6 +57,60 @@ from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 _OUT = "/tmp/isaacflight_race_eval.txt"  # noqa: S108  (pollable verdict mirror)
 
 
+class _ShowcaseEnv(LabVectorizedEnv):
+    """The eval env plus viewport furniture: visible (non-physical) gate frames.
+
+    Furniture is spawned unconditionally -- a headless run never renders it and pays
+    nothing; a windowed run gets the course drawn in. Frames are read from the LIVE
+    task so they can never drift from the mission (ex race_demo).
+    """
+
+    def _setup_scene(self):
+        super()._setup_scene()
+        stage = get_current_stage()
+        origins = self.scene.env_origins.detach().cpu().tolist()
+        size = self.task.gate_size  # the pass-check window width, from the live task
+        h = size / 2.0
+        th = 0.06  # bar thickness
+        span = size  # bars span the full window so corners meet at (+/-h, +/-h)
+        # Frame in the local Y-Z plane (window normal = local +x): RaceTask's gate
+        # normal is [cos yaw, sin yaw, 0], so the drone threads along local +x.
+        bars = [  # (name, local offset, half-extents)
+            ("t", (0, 0, h), (th, span, th)),
+            ("b", (0, 0, -h), (th, span, th)),
+            ("l", (0, -h, 0), (th, th, span)),
+            ("r", (0, h, 0), (th, th, span)),
+        ]
+        gates = list(  # the LIVE task's course (env.track selects it), not a copy
+            zip(
+                self.task.gate_positions.tolist(),
+                self.task.gate_yaws.tolist(),
+                strict=True,
+            )
+        )
+        for e, origin in enumerate(origins):
+            for i, (gpos, gyaw) in enumerate(gates):
+                path = f"/World/gates/env_{e}/gate_{i}"
+                define_prim(path, "Xform")
+                x = UsdGeom.Xformable(get_prim_at_path(path))
+                x.AddTranslateOp().Set(
+                    Gf.Vec3d(
+                        origin[0] + gpos[0], origin[1] + gpos[1], origin[2] + gpos[2]
+                    )
+                )
+                x.AddRotateZOp().Set(math.degrees(gyaw))  # local x -> gate normal
+                color = (
+                    Gf.Vec3f(0.15, 0.8, 0.2) if i == 0 else Gf.Vec3f(0.95, 0.45, 0.08)
+                )
+                for name, off, half in bars:
+                    c = UsdGeom.Cube.Define(stage, f"{path}/{name}")
+                    c.CreateSizeAttr(1.0)
+                    c.CreateDisplayColorAttr([color])
+                    cx = UsdGeom.Xformable(c)
+                    cx.AddTranslateOp().Set(Gf.Vec3d(*off))
+                    cx.AddScaleOp().Set(Gf.Vec3d(*half))
+
+
 lines = []
 try:
     cfg = load_run_cfg(overrides)
@@ -61,7 +120,13 @@ try:
     env_cfg = make_env_cfg(
         cfg, num_envs=cfg.play.num_envs, seed=cfg.play.seed, device=args.device
     )
-    raw = LabVectorizedEnv(env_cfg)
+    # Auto-frame the grid for a windowed run (the camera stays interactive);
+    # harmless headless. Course centroid sits near (2, 2, 1.5) at each env origin.
+    cols = math.ceil(math.sqrt(cfg.play.num_envs))
+    reach = (cols - 1) / 2.0 * env_cfg.scene.env_spacing + 6.0
+    env_cfg.viewer.eye = (2.0 - 1.2 * reach, 2.0 - 1.2 * reach, 0.9 * reach + 4.0)
+    env_cfg.viewer.lookat = (2.0, 2.0, 1.5)
+    raw = _ShowcaseEnv(env_cfg)
     env = RslRlVecEnvWrapper(raw)
 
     agent_cfg = make_agent_cfg(cfg, device=args.device)
@@ -84,10 +149,17 @@ try:
     rec = {x: [] for x in ("pos", "quat", "gates", "next_gate")} if args.dump else None
 
     obs = env.get_observations()
+    scored = False  # all first outcomes recorded; afterwards a windowed run only flies
+    closed_early = False
     for t in range(horizon):
+        if not sim_app.is_running():  # window closed: report what actually flew
+            closed_early = True
+            break
         with torch.inference_mode():
             actions = policy(obs)
         obs, _rew, dones, extras = env.step(actions)
+        if scored:  # protocol done -- the viewport keeps showing respawned laps
+            continue
         gp = extras["gates_passed"].float()  # pre-reset gates at this step
         peak = max(peak, float(gp.max()))
         if (
@@ -106,7 +178,9 @@ try:
         survived |= first & time_out  # first outcome was a truncation (no crash)
         recorded |= dones_b
         if bool(recorded.all()):
-            break
+            scored = True
+            if args.headless:  # the report is complete; windowed keeps the show on
+                break
     env.close()
 
     mean_gates = float(gates.mean())
@@ -114,6 +188,11 @@ try:
     mean_eplen = float(steps.mean())
     lines += [
         f"checkpoint={ckpt}",
+    ]
+    if closed_early and not scored:  # some envs never reached a first outcome
+        unscored = int((~recorded).sum())
+        lines.append(f"(window closed at step {t}/{horizon}; {unscored} envs unscored)")
+    lines += [
         f"SURVIVAL EVAL (IDR eval_compare protocol): {n} spawns, horizon {horizon}",
         (
             f"mean_gates={mean_gates:.2f} survival={survival * 100:.1f}% "

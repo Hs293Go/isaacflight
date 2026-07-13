@@ -114,13 +114,14 @@ matching the native racer on its own evaluation protocol.
 ```bash
 # Train a policy (4096 envs by default), then evaluate and watch that run:
 uv run --group isaaclab isaacflight-train
-uv run --group isaaclab python -m isaacflight.examples.race_eval play.num_envs=256
-uv run --group isaaclab python -m isaacflight.examples.race_demo --envs 16
+uv run --group isaaclab python -m isaacflight.examples.race_eval play.num_envs=256 --headless
+uv run --group isaaclab python -m isaacflight.examples.race_eval play.num_envs=16
 ```
 
-`race_eval` (headless) and `race_demo` (a live viewport) both roll out the
-newest checkpoint from `isaacflight-train`'s run — `run_name=race` by default; point
-`run_name=` at another run to load it instead.
+`race_eval` rolls out the newest checkpoint from `isaacflight-train`'s run
+(`run_name=race` by default) — with `--headless` it is the pure survival report;
+without it the same rollout renders live in the RTX viewport, gate frames drawn in
+(keep `play.num_envs` modest windowed).
 
 ### Defining a new training task (worked example)
 
@@ -229,7 +230,10 @@ uv run --group isaaclab python -u -m isaacflight.examples.slung_eval \
     task=payload_track run_name=payload agent.obs_normalization=true
 ```
 
-The single-drone classical demo flies the same rig on the aggressive saddle —
+Watch it live instead of headless: the SAME eval renders in the RTX viewport when
+run without `--headless` (`--seeds 1` gives six rigs, one per wind climate, rings and
+crimson loads drawn in; close the window to stop and the table prints over what
+flew). The single-drone classical demo flies the same rig on the aggressive saddle —
 `classical_nav --payload_mass 0.2 --wind 3` and friends (section 1) probe where the
 swept tuning breaks.
 

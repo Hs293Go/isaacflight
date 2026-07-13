@@ -10,10 +10,11 @@ The trainer is the PACKAGED entrypoint `isaacflight-train` (isaacflight.apps.tra
 task=race (default) | payload_track | any `module:attr` | <task_dir>/<name>.py with
 `make` (default task_dir: ./tasks). Add agent.obs_normalization=true for the blessed
 recipes; agent.resume=<model_N.pt> continues a run.
-  - race_eval   [report] roll out a checkpoint -> peak/mean gates + survival % (the
-                         headless reporter; IDR eval_compare protocol)
-  - race_demo   [demo]   windowed GPU-parallel racing: many drones + gate frames
-  (the blessed policy needs agent.obs_normalization=true at eval/demo)
+  - race_eval   [report|demo] roll out a checkpoint -> peak/mean gates + survival %
+                         (IDR eval_compare protocol). Headless = the report; WINDOWED
+                         (drop --headless) = the same rollout live with gate frames
+                         drawn in; --dump feeds scripts/viz_race.py
+  (the blessed policy needs agent.obs_normalization=true at eval)
 
 Classical control (no RL):
   - classical_nav    [demo]   PD + ESKF flies a free-flyer through waypoints on the
@@ -24,9 +25,12 @@ Classical control (no RL):
 Slung payload (the composed PayloadCfg rig; THE PAYLOAD tracks a ring in wind):
   - slung_track  [report] classical baseline -- quasi-static flat-output cascade over
                           the stock PD, swept across a wind-condition grid -> the table
-  - slung_eval   [report] a trained task=payload_track policy (isaacflight-train;
-                          needs agent.obs_normalization=true if trained so) rolled on
-                          the SAME grid + metrics -> row-for-row vs the classical table
+  - slung_eval   [report|demo] a trained task=payload_track policy (isaacflight-
+                          train; agent.obs_normalization=true if trained so) rolled on
+                          the SAME grid + metrics -> row-for-row vs the classical
+                          table. Headless = the report; WINDOWED (drop --headless) =
+                          the same rollout rendered live, rings + crimson loads drawn
+                          in -- one wind climate per grid row; --dump feeds viz_slung
 
 SITL -- PX4-over-MAVLink flies the Isaac drone (needs `--group sitl`; evolving):
   - sitl_offboard      [demo]   OFFBOARD -- WE own the setpoints; --mode position

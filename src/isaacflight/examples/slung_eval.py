@@ -1,38 +1,49 @@
-"""[report] Head-to-head eval: the payload_track POLICY on the classical wind table.
+"""[report|demo] payload_track policy: the wind-table eval IS the RTX showcase.
 
 Rolls a trained `payload_track` checkpoint over the SAME wind-condition grid as the
 classical baseline (`examples.slung_track`: steady {0, 3, 6} m/s x gust {0, 1.5} m/s
 x seeds) and computes the SAME truth-state metrics -- payload RMS/max with the
 horizontal/vertical split, swing angle, tether tension -- plus survival, so the two
-reports read row for row. Conditions are injected as a per-env `WindField`; a policy
-trained with speed DR [0, 6] and gust 1.0 sees the 1.5 m/s gust rows as mild
-extrapolation (reported, not hidden). Metrics freeze at an env's FIRST done (crash),
-mirroring `race_eval`'s protocol; survival = reached the horizon.
+reports read row for row. Conditions are injected as a per-env `WindField`; metrics
+freeze at an env's FIRST done (crash), mirroring `race_eval`'s protocol; survival =
+reached the horizon.
+
+ONE program, three outputs (watching and scoring are the same rollout):
+  * headless (`--headless`) -- the pure report, for CI and tables;
+  * windowed (default)      -- the SAME rollout rendered live: each env's reference
+    ring drawn in racing-orange, the payload painted crimson, one wind climate per
+    row of the grid (calm on one side, 6 m/s + gusts on the other); close the window
+    to stop early -- the table still prints over what actually flew;
+  * `--dump out.npz`         -- geometry for the Isaac-free post-hoc renderer,
+    `scripts/viz_slung.py` (the record -> render split; one schema with slung_track).
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
-        isaacflight.examples.slung_eval task=payload_track run_name=payload_v1
+        isaacflight.examples.slung_eval task=payload_track run_name=payload_v1 \
+        agent.obs_normalization=true --seeds 1   # 6 rigs, one per climate, windowed
 """
 
 import argparse
+import math
 import os
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
-parser = argparse.ArgumentParser(description="payload_track policy eval (wind table)")
+parser = argparse.ArgumentParser(description="payload_track policy eval + showcase")
 parser.add_argument("--seeds", type=int, default=3, help="envs per wind condition")
 parser.add_argument("--laps", type=int, default=2)
 parser.add_argument("--out", default="/tmp/isaacflight_slung_eval.txt")  # noqa: S108
 parser.add_argument("--dump", default="", help="dump geometry .npz for viz_slung")
 AppLauncher.add_app_launcher_args(parser)
 args, overrides = parser.parse_known_args()
-# Headless-only reporter: the visual counterpart is a future slung demo.
-args.headless = True
 
 app_launcher = AppLauncher(args)
 sim_app = app_launcher.app
 
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: E402
+from isaacsim.core.utils.prims import define_prim, get_prim_at_path  # noqa: E402
+from isaacsim.core.utils.stage import get_current_stage  # noqa: E402
+from pxr import Gf, UsdGeom  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import WindCfg, WindField  # noqa: E402
@@ -43,6 +54,40 @@ from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 _STEADY = (0.0, 3.0, 6.0)  # the classical table's wind grid (slung_track)
 _GUST_STD = (0.0, 1.5)
 _LAP_S = 8.0  # PayloadTrackTask default ring period
+_RING_SEGS = 48  # marker spheres per reference ring (viewport furniture)
+
+
+class _ShowcaseEnv(LabVectorizedEnv):
+    """The eval env plus viewport furniture: reference rings + a crimson load.
+
+    Furniture is visual-only and spawned unconditionally -- a headless run never
+    renders it and pays nothing; a windowed run gets the mission drawn in.
+    """
+
+    def _setup_scene(self):
+        super()._setup_scene()
+        # Crimson payload on the env_0 template; the clones inherit the colour.
+        geom = get_prim_at_path("/World/envs/env_0/Robot/payload/geom")
+        if geom is not None and geom.IsValid():
+            UsdGeom.Cube(geom).CreateDisplayColorAttr([Gf.Vec3f(0.86, 0.08, 0.24)])
+        # A racing-orange marker ring per env: the PAYLOAD's reference path, read
+        # from the live task so the furniture can never drift from the mission.
+        stage = get_current_stage()
+        radius, alt = self.task._R, self.task._h
+        color = Gf.Vec3f(0.95, 0.45, 0.08)
+        for e, origin in enumerate(self.scene.env_origins.detach().cpu().tolist()):
+            path = f"/World/rings/env_{e}"
+            define_prim(path, "Xform")
+            x = UsdGeom.Xformable(get_prim_at_path(path))
+            x.AddTranslateOp().Set(Gf.Vec3d(origin[0], origin[1], origin[2] + alt))
+            for i in range(_RING_SEGS):
+                a = 2.0 * math.pi * i / _RING_SEGS
+                s = UsdGeom.Sphere.Define(stage, f"{path}/m{i}")
+                s.CreateRadiusAttr(0.025)
+                s.CreateDisplayColorAttr([color])
+                UsdGeom.Xformable(s).AddTranslateOp().Set(
+                    Gf.Vec3d(radius * math.cos(a), radius * math.sin(a), 0.0)
+                )
 
 
 def _require_payload_task(cfg) -> None:
@@ -62,7 +107,13 @@ try:
     n = len(conds) * args.seeds
     cfg.env.episode_length_s = args.laps * _LAP_S + 1.0  # truncate only past the run
     env_cfg = make_env_cfg(cfg, num_envs=n, seed=cfg.play.seed, device=args.device)
-    raw = LabVectorizedEnv(env_cfg)
+    # Auto-frame the grid for a windowed run (the viewport camera stays interactive);
+    # harmless headless. Rings sit at the env origins, at ~1 m altitude.
+    cols = math.ceil(math.sqrt(n))
+    reach = (cols - 1) / 2.0 * env_cfg.scene.env_spacing + 5.0
+    env_cfg.viewer.eye = (-1.1 * reach, -1.1 * reach, 0.8 * reach + 3.0)
+    env_cfg.viewer.lookat = (0.0, 0.0, 1.2)
+    raw = _ShowcaseEnv(env_cfg)
     env = RslRlVecEnvWrapper(raw)
     dev = args.device
 
@@ -103,7 +154,13 @@ try:
 
     horizon = int(raw.max_episode_length)
     obs = env.get_observations()
+    flown = 0  # steps actually rolled (a windowed run may be closed early)
+    closed_early = False
     for _t in range(horizon):
+        if not sim_app.is_running():  # window closed: report what actually flew
+            closed_early = True
+            break
+        flown = _t + 1
         with torch.inference_mode():
             actions = policy(obs)
         obs, _rew, dones, extras = env.step(actions)
@@ -158,6 +215,10 @@ try:
     view = {k: v.view(len(conds), args.seeds) for k, v in per_env.items()}
     lines += [
         f"checkpoint={ckpt}",
+    ]
+    if closed_early:  # windowed run closed by the user: the table covers what flew
+        lines.append(f"(window closed at step {flown}/{horizon}; partial table)")
+    lines += [
         (
             f"policy on the classical wind table ({args.seeds} seeds/cond, "
             f"{args.laps} laps, horizon {horizon})"

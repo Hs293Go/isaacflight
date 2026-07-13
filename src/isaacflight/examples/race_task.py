@@ -1,7 +1,7 @@
 """RaceTask: the gate-course reference task, beside its race examples. torch, batched.
 
 The racing instance of the kernel `Task` contract (IDR's `RaceCourse` rules), living
-with the race family (`race_eval`, `race_demo`, the blessed regression) rather than in
+with the race family (`race_eval`, the blessed regression) rather than in
 the kernel -- the kernel never names tasks; `apps`/`examples` resolve them. Torch-only
 (no isaaclab), so it imports and unit-tests without a sim boot.
 """
@@ -19,9 +19,9 @@ from isaacflight.task import Task
 
 # The canonical race course (ENU): a 4-gate diamond ahead of the (0,0,1.5) spawn, so
 # the craft starts behind gate 0 and flies the loop. These gates are FROZEN -- the
-# blessed race policy, race_demo, and the integration regression all use exactly this
-# geometry; the *rules* below port isaacrace.course.RaceCourse. yaw is the ENU
-# gate-facing heading (about +z). Public: demos/eval build their gate meshes from these.
+# blessed race policy, race_eval (report + showcase), and the regression all use
+# exactly this geometry; the *rules* below port isaacrace.course.RaceCourse. yaw is
+# the ENU gate-facing heading (about +z). Public: race_eval builds gate meshes here.
 DEFAULT_GATE_POS = ((2.0, 0.0, 1.5), (4.0, 2.0, 1.5), (2.0, 4.0, 1.5), (0.0, 2.0, 1.5))
 DEFAULT_GATE_YAW = (0.0, 1.5707963, 3.1415927, -1.5707963)  # +x, +y, -x, -y
 
@@ -239,7 +239,7 @@ class RaceTask(Task):
         return self._crashed
 
     # -------------------------------------------------- public course geometry/state
-    # (what race_demo / race_eval consume -- gate meshes, overlays, replay dumps)
+    # (what race_eval consumes -- gate meshes, overlays, replay dumps)
     @property
     def gate_positions(self) -> torch.Tensor:
         """(G, 3) ordered ENU gate centers [m] (env-local)."""
