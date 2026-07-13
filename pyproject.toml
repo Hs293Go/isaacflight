@@ -18,6 +18,7 @@ dependencies = [
 # (Pedagogical demos are `python -m isaacflight.examples.<x>`; dev checks live in scripts/.)
 [project.scripts]
 isaacflight-sitl-launch = "isaacflight.apps.sitl_launch:main"
+isaacflight-train = "isaacflight.apps.train:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

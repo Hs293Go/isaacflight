@@ -1,6 +1,6 @@
 """Windowed GPU-parallel racing showcase: many drones fly the gate course at once.
 
-The *visual* counterpart to the headless `race_train`/`race_eval` racing
+The *visual* counterpart to the headless `train`/`race_eval` racing
 runs: it loads a trained race policy and flies a whole grid of parallel envs through
 the course
 in a rendered viewport, with the gate windows drawn in (the vectorized env carries the
@@ -9,7 +9,7 @@ drones thread them). Run it WITHOUT ``--headless`` to actually see it; close the
 to stop. This is a presentation layer over the `RaceTask` env -- no new physics.
 
 Needs a trained race checkpoint (rsl_rl ``model_*.pt``); point ``run_name`` at a run
-trained with ``task=race`` (see `race_train`). Example:
+trained with ``task=race`` (see `train`). Example:
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
         python -m isaacflight.examples.race_demo run_name=race --envs 16

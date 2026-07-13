@@ -59,7 +59,8 @@ DirectRLEnv + batch-native tensor API). Read this before editing.
     (Vehicle over an Articulation tensor view) and `LabVectorizedEnv` (the kernel composed
     into a `DirectRLEnv`). These import isaaclab → need a booted app first.
   - **examples** (`isaacflight/examples/`): runnable demos (`classical_nav`, `smoke`,
-    `smoke_runner`, `train`/`play` — rsl_rl PPO over `LabVectorizedEnv`, configured by
+    `smoke_runner`, the per-task evals — the packaged trainer is `isaacflight-train`
+    (`apps/train.py`), rsl_rl PPO over `LabVectorizedEnv`, configured by
     `_config.py` (OmegaConf `RunCfg`) + `_builders.py`) + `_scene.py` (IDR-style
     lighting/ground). Not imported by the kernel.
 - **Batch-native everywhere** (leading `num_envs` dim) from line one.

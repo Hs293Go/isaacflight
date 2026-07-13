@@ -1,11 +1,11 @@
-"""Structured run config for the train/play examples (OmegaConf).
+"""Structured run config for the packaged trainer + the eval examples (OmegaConf).
 
 ONE place for the run defaults, overridable on the CLI with dotted `key=value` pairs
 (OmegaConf style) instead of a per-script argparse pile. Launcher flags (`--headless`,
 `--device`, ...) stay as argparse for AppLauncher; everything else is a dotted override
 merged over these defaults:
 
-    python -m isaacflight.examples.race_train env.num_envs=8192 agent.max_iterations=400
+    isaacflight-train env.num_envs=8192 agent.max_iterations=400
     python -m isaacflight.examples.race_eval  run_name=hover_shaped play.steps=600
 
 The schema is in struct mode, so a typo'd key (`agent.max_iters=...`) RAISES rather than
@@ -61,6 +61,8 @@ class AgentCfg:
     learning_rate: float = 3.0e-4
     gamma: float = 0.999
     obs_normalization: bool = False  # rsl_rl running-mean obs norm (actor+critic)
+    resume: str | None = None  # checkpoint .pt to resume from (model + optimizer +
+    #   obs-norm state all restore; iteration numbering continues); None = fresh
 
 
 @dataclass
@@ -77,7 +79,9 @@ class PlayCfg:
 class RunCfg:
     """Top-level run config: shared identity + the env/agent/play groups."""
 
-    task: str = "race"  # kernel Task to host: "race" | "hover" | "payload_track"
+    task: str = "race"  # builtin name ("race" | "payload_track"), an explicit
+    #   "module:attr" import path, or a bare name found as <task_dir>/<name>.py
+    task_dir: str = "tasks"  # scanned for bare task names (module exposes `make`)
     run_name: str = "race"
     log_root: str | None = None  # None -> <repo>/train_out
     env: EnvCfg = field(default_factory=EnvCfg)

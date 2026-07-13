@@ -28,9 +28,9 @@ args = parser.parse_args()
 app_launcher = AppLauncher(args)
 sim_app = app_launcher.app
 
+from _hover_task import HoverTask  # noqa: E402, PLC2701  (sibling fixture)
 import torch  # noqa: E402
 
-from isaacflight import HoverTask  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
 lines = []

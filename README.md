@@ -113,13 +113,13 @@ matching the native racer on its own evaluation protocol.
 
 ```bash
 # Train a policy (4096 envs by default), then evaluate and watch that run:
-uv run --group isaaclab python -m isaacflight.examples.race_train
+uv run --group isaaclab isaacflight-train
 uv run --group isaaclab python -m isaacflight.examples.race_eval play.num_envs=256
 uv run --group isaaclab python -m isaacflight.examples.race_demo --envs 16
 ```
 
 `race_eval` (headless) and `race_demo` (a live viewport) both roll out the
-newest checkpoint from `race_train`'s run — `run_name=race` by default; point
+newest checkpoint from `isaacflight-train`'s run — `run_name=race` by default; point
 `run_name=` at another run to load it instead.
 
 ### Defining a new training task (worked example)
@@ -221,7 +221,7 @@ uv run --group isaaclab python -m isaacflight.examples.slung_track --headless
 uv run --group isaaclab python -m isaacflight.examples.slung_track --seeds 1
 
 # Train the RL task on the same rig (wind DR), then score it on the SAME table
-uv run --group isaaclab python -u -m isaacflight.examples.race_train \
+uv run --group isaaclab isaacflight-train \
     task=payload_track run_name=payload env.episode_length_s=12 \
     agent.max_iterations=1500 agent.obs_normalization=true \
     env.wind_speed_hi=6.0 env.wind_gust_hi=1.5

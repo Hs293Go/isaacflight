@@ -1,7 +1,7 @@
 """Post-boot builders: structured `RunCfg` -> Isaac Lab env cfg + rsl_rl agent cfg.
 
 Imports `isaaclab` / `isaaclab_rl`, so import only AFTER the AppLauncher boot (with the
-rest of the example heavy imports). Shared by `race_train.py` and `race_eval.py` so the
+rest of the example heavy imports). Shared by `train.py` and `race_eval.py` so the
 RunCfg -> concrete-cfg mapping lives in ONE place and the policy can't drift
 between training and rollout.
 
@@ -22,55 +22,13 @@ from isaaclab_rl.rsl_rl import (
     RslRlPpoAlgorithmCfg,
 )
 
+from isaacflight.examples._tasks import resolve_task_factory
 from isaacflight.lab.runner import LabVectorizedEnvCfg
 from isaacflight.payload import PayloadCfg
-from isaacflight.tasks import (
-    DEFAULT_GATE_POS,
-    DEFAULT_GATE_YAW,
-    FIGURE8_GATE_POS,
-    FIGURE8_GATE_YAW,
-    HoverTask,
-    PayloadTrackTask,
-    RaceTask,
-)
 from isaacflight.wind import WindCfg
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
-
-    from isaacflight.task import TaskFactory
-
-
-def _task_factory(cfg: DictConfig) -> TaskFactory:
-    """Map the run config's task NAME to a `(num_envs, device) -> Task` factory.
-
-    The example layer may know the built-in tasks by name; the kernel runner
-    (`LabVectorizedEnv`) may not -- it just hosts whatever this builds.
-    """
-    if cfg.task == "race":
-        tracks = {
-            "diamond": (DEFAULT_GATE_POS, DEFAULT_GATE_YAW),
-            "figure8": (FIGURE8_GATE_POS, FIGURE8_GATE_YAW),
-        }
-        if cfg.env.track not in tracks:
-            raise ValueError(
-                f"unknown track '{cfg.env.track}' (use {' | '.join(tracks)})"
-            )
-        gate_pos, gate_yaw = tracks[cfg.env.track]
-        collide = cfg.env.collide_crash
-        return lambda n, d: RaceTask(
-            n, d, gate_pos=gate_pos, gate_yaw=gate_yaw, collide_crash=collide
-        )
-    if cfg.task == "hover":
-        return HoverTask  # the class IS a (num_envs, device) -> Task factory
-    if cfg.task == "payload_track":
-        # The task's cable length must match the rig make_env_cfg composes -- both
-        # read the PayloadCfg defaults, the single source for the rig geometry.
-        length = PayloadCfg().cable_length
-        return lambda n, d: PayloadTrackTask(n, d, cable_length=length)
-    raise ValueError(
-        f"unknown task '{cfg.task}' (use 'hover' | 'race' | 'payload_track')"
-    )
 
 
 def make_env_cfg(
@@ -83,7 +41,7 @@ def make_env_cfg(
     env_cfg.seed = seed
     env_cfg.episode_length_s = cfg.env.episode_length_s
     # Inject the Task; the env sizes obs space from the task's OBS_DIM.
-    env_cfg.task_factory = _task_factory(cfg)
+    env_cfg.task_factory = resolve_task_factory(cfg)
     env_cfg.airframe = cfg.env.airframe  # conf/airframe/<name>.yaml
     env_cfg.plant = cfg.env.plant  # optional motor-kind override
     env_cfg.max_thrust = cfg.env.max_thrust  # optional max-thrust override
@@ -122,7 +80,7 @@ def make_agent_cfg(cfg: DictConfig, *, device: str) -> RslRlOnPolicyRunnerCfg:
         max_iterations=a.max_iterations,
         save_interval=a.save_interval,
         experiment_name=cfg.run_name,
-        # HoverTask emits a single "policy" obs group; the critic shares it (no
+        # Tasks emit a single "policy" obs group; the critic shares it (no
         # privileged obs yet -- a manipulation task would add a "critic" group here).
         obs_groups={"policy": ["policy"], "critic": ["policy"]},
         policy=RslRlPpoActorCriticCfg(

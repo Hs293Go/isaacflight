@@ -5,9 +5,11 @@ Run any with `python -m isaacflight.examples.<name>` (prefix with
 `--group sitl`). Tags: [demo] = run it to WATCH; [report] = run it for a
 pass/fail or metric verdict. Start with the racing workflow below (the flagship).
 
-RL racing (rsl_rl PPO over LabVectorizedEnv; task=race) -- train, eval, watch:
-  - race_train  [report] train a racing policy (add agent.obs_normalization=true for
-                         the blessed recipe); task=hover trains the minimal instance
+RL (rsl_rl PPO over LabVectorizedEnv) -- ONE task-agnostic trainer, per-task evals.
+The trainer is the PACKAGED entrypoint `isaacflight-train` (isaacflight.apps.train):
+task=race (default) | payload_track | any `module:attr` | <task_dir>/<name>.py with
+`make` (default task_dir: ./tasks). Add agent.obs_normalization=true for the blessed
+recipes; agent.resume=<model_N.pt> continues a run.
   - race_eval   [report] roll out a checkpoint -> peak/mean gates + survival % (the
                          headless reporter; IDR eval_compare protocol)
   - race_demo   [demo]   windowed GPU-parallel racing: many drones + gate frames
@@ -22,7 +24,7 @@ Classical control (no RL):
 Slung payload (the composed PayloadCfg rig; THE PAYLOAD tracks a ring in wind):
   - slung_track  [report] classical baseline -- quasi-static flat-output cascade over
                           the stock PD, swept across a wind-condition grid -> the table
-  - slung_eval   [report] a trained task=payload_track policy (race_train trains it;
+  - slung_eval   [report] a trained task=payload_track policy (isaacflight-train;
                           needs agent.obs_normalization=true if trained so) rolled on
                           the SAME grid + metrics -> row-for-row vs the classical table
 

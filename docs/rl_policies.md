@@ -46,7 +46,7 @@ ends — as batched, torch-only methods:
 
 ## The two reference tasks
 
-=== "[`HoverTask`][isaacflight.tasks.HoverTask]"
+=== "`HoverTask` (now downstream: getting-started/rl/tasks/hover.py)"
 
     Hold a target position. **Observation (13):** `[target − position (3), linear_velocity (3),
     attitude xyzw (4), angular_velocity (3)]`. **Reward:**
@@ -59,7 +59,7 @@ ends — as batched, torch-only methods:
 
     **Termination:** too far (`‖target − pos‖ > 8 m`) or grounded (`z < 0.1 m`).
 
-=== "[`RaceTask`][isaacflight.tasks.RaceTask]"
+=== "[`RaceTask`][isaacflight.examples.race_task.RaceTask]"
 
     Fly an ordered gate loop (a torch port of IDR's race course). **Observation (16), all in the
     *target-gate frame*** so it's gate-invariant: relative position/velocity, roll/pitch/gate-
@@ -113,8 +113,8 @@ returns `(died, truncated)`; `_reset_idx` uses `task.initial_state` (task-owned 
 env's noise-box spawn.
 
 !!! tip "Task-pluggability — same pipeline, different problem"
-    `cfg.task` selects the task without touching the step loop: `"hover"` → `HoverTask`,
-    `"race"` → `RaceTask`, `"idr"` → the IDR sim2sim task. Key config knobs (dotted overrides):
+    `cfg.task` selects the task without touching the step loop: `"race"` → `RaceTask`,
+    `"payload_track"` → `PayloadTrackTask`. Key config knobs (dotted overrides):
     `env.num_envs`, `env.episode_length_s` (default 8 s @ 100 Hz), `env.airframe`,
     `env.spawn_noise`, `env.collide_crash`, `env.effectiveness` (IDR classical plant).
 
@@ -128,7 +128,7 @@ Isaac can hang on shutdown).
 ```bash
 # TRAIN — rsl_rl PPO; checkpoints land in train_out/<run_name>/model_<iter>.pt
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
-    python -u -m isaacflight.examples.race_train env.num_envs=4096 run_name=hover_shaped --headless
+    isaacflight-train env.num_envs=4096 run_name=race_v3 --headless
 
 # PLAY — load the latest checkpoint, deterministic rollout, report mean dist / z-error
 env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
@@ -140,16 +140,18 @@ env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
     play.num_envs=256 --headless
 ```
 
-Common knobs: `task=hover|race`, `run_name=...`, `env.num_envs=4096`,
+Common knobs: `task=race|payload_track`, `run_name=...`, `env.num_envs=4096`,
 `agent.max_iterations=200`, **`agent.gamma=0.999`**, `agent.learning_rate=3e-4`,
-`play.num_envs`, `play.checkpoint=<path>` (default: latest). The PPO architecture (MLP `[128,128]`
+`agent.resume=<model_N.pt>` (continue a run: model + optimizer + obs-norm restore,
+iteration numbering carries on), `play.num_envs`, `play.checkpoint=<path>`
+(default: latest). The PPO architecture (MLP `[128,128]`
 elu, GAE `lam=0.95`, adaptive-lr `desired_kl=0.01`) is fixed in the shared builders, so the
 policy can't drift between train and rollout.
 
 ## The train → play → eval flow
 
 ```python
-# TRAIN (examples/race_train.py)
+# TRAIN (isaacflight.apps.train)
 env    = RslRlVecEnvWrapper(LabVectorizedEnv(env_cfg))   # DirectRLEnv → rsl_rl VecEnv
 runner = OnPolicyRunner(env, agent_cfg, log_dir=log_dir, device=dev)
 runner.learn(num_learning_iterations=cfg.agent.max_iterations, init_at_random_ep_len=True)

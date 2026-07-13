@@ -48,6 +48,13 @@ def test_payload_track_fields_parse():
     assert cfg.env.wind_gust_hi == pytest.approx(0.0)
 
 
+def test_agent_resume_parses():
+    """agent.resume is None by default and takes a checkpoint path override."""
+    assert load_run_cfg([]).agent.resume is None
+    cfg = load_run_cfg(["agent.resume=train_out/payload/model_499.pt"])
+    assert cfg.agent.resume == "train_out/payload/model_499.pt"
+
+
 def test_unknown_key_raises():
     """Struct mode: a typo'd key fails loudly rather than silently no-op'ing."""
     with pytest.raises(Exception, match="max_iters"):
