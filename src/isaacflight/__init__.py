@@ -38,7 +38,7 @@ from isaacflight.sensors import (
 )
 from isaacflight.state import State
 from isaacflight.task import Task, TaskFactory
-from isaacflight.tasks import HoverTask, RaceTask
+from isaacflight.tasks import HoverTask, PayloadTrackTask, RaceTask
 from isaacflight.vehicle import Vehicle
 from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
@@ -68,6 +68,7 @@ __all__ = [
     "MotorDRConfig",
     "PDController",
     "PayloadCfg",
+    "PayloadTrackTask",
     "Quadrotor",
     "RaceTask",
     "Runner",

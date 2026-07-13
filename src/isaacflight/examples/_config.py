@@ -40,6 +40,14 @@ class EnvCfg:
     max_thrust: float = 0.0  # override the airframe's per-rotor max thrust [N] (0=spec)
     dr_max_thrust: float = 0.0  # per-env motor-DR band (0 = off), e.g. 0.1 = +/-10%
     dr_tau: float = 0.0  # per-env motor time-constant band (classical plant only)
+    # Slung rig + wind (isaacflight.payload / .wind). task=payload_track force-enables
+    # the rig; `payload=true` composes it under any other task (hover-with-payload).
+    payload: bool = False  # compose the PayloadCfg-default rig onto the craft
+    wind_speed_lo: float = 0.0  # steady-wind DR band [m/s]: per-episode speed in
+    wind_speed_hi: float = 0.0  # [lo, hi] at a random heading; hi=0 -> no steady wind
+    wind_gust_std: float = 0.0  # FIXED OU gust std [m/s] (tau 1 s); 0 = no gusts
+    wind_gust_hi: float = 0.0  # per-episode gust-std DR in [0, hi] m/s (policies also
+    #   fly calm air); overrides wind_gust_std when > 0
 
 
 @dataclass
@@ -69,7 +77,7 @@ class PlayCfg:
 class RunCfg:
     """Top-level run config: shared identity + the env/agent/play groups."""
 
-    task: str = "race"  # kernel Task to host: "race" | "hover"
+    task: str = "race"  # kernel Task to host: "race" | "hover" | "payload_track"
     run_name: str = "race"
     log_root: str | None = None  # None -> <repo>/train_out
     env: EnvCfg = field(default_factory=EnvCfg)

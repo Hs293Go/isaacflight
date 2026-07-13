@@ -5,18 +5,19 @@ reinforcement learning, and real-autopilot SITL, all flying the same vehicle.**
 
 ![many drones racing a gate course at once in the live RTX viewport](docs/media/race_grid_rtx.gif)
 
-*A grid of racers flying the gate course simultaneously in the live RTX viewport —
-one trained policy, every drone. The framework runs this 4096-wide on one GPU.*
+_A grid of racers flying the gate course simultaneously in the live RTX viewport
+— one trained policy, every drone. The framework runs this 4096-wide on one
+GPU._
 
-Isaac Lab batches physics to thousands of environments on a single GPU; isaacflight
-turns that into a flight lab. One batch-native `Vehicle / Sensor / Backend / Task`
-contract serves **three control paradigms**:
+Isaac Lab batches physics to thousands of environments on a single GPU;
+isaacflight turns that into a flight lab. One batch-native
+`Vehicle / Sensor / Backend / Task` contract serves **three control paradigms**:
 
-- **Tune classical controllers in parallel** — sweep 4096 (ESKF, PD) gain vectors at
-  once and keep the best.
+- **Tune classical controllers in parallel** — sweep 4096 (ESKF, PD) gain
+  vectors at once and keep the best.
 - **Train RL policies in minutes** — 4096-env PPO on one RTX 3080.
-- **Fly a real autopilot in the loop** — PX4 over MAVLink lockstep, against the same
-  vehicle and sensors.
+- **Fly a real autopilot in the loop** — PX4 over MAVLink lockstep, against the
+  same vehicle and sensors.
 
 ## Quick start
 
@@ -38,30 +39,32 @@ OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
 > UV_HTTP_TIMEOUT=1000 uv sync
 > ```
 
-> [!TIP]
-> A sourced ROS distro leaks its `PYTHONPATH` into the venv and breaks imports. If
-> you have one, prefix commands with `env -u PYTHONPATH`.
+> [!TIP] A sourced ROS distro leaks its `PYTHONPATH` into the venv and breaks
+> imports. If you have one, prefix commands with `env -u PYTHONPATH`.
 
-Then pick a lane: [`getting-started/rl/`](getting-started/rl/) trains a hover policy,
-then a perception-aware tracker; [`getting-started/sitl/`](getting-started/sitl/) flies
-PX4 against the Isaac drone. Both are standalone downstream projects that consume
-isaacflight through its public API — copy one as your starting point.
+Then pick a lane: [`getting-started/rl/`](getting-started/rl/) trains a hover
+policy, then a perception-aware tracker;
+[`getting-started/sitl/`](getting-started/sitl/) flies PX4 against the Isaac
+drone. Both are standalone downstream projects that consume isaacflight through
+its public API — copy one as your starting point.
 
 ## 1 · Tune classical controllers in parallel
 
-> Think [SimuLink parsim](https://www.mathworks.com/help/simulink/slref/parsim.html),
+> Think
+> [SimuLink parsim](https://www.mathworks.com/help/simulink/slref/parsim.html),
 > but for GPU-parallel Isaac physics.
 
 ![16 drones flying a closed 3D saddle circuit, coloured by tracking RMS](docs/media/saddle.gif)
 
-`classical_sweep` flies **4096 gain vectors at once** — every drone tracks the same
-min-snap **saddle circuit** (a closed 3D lap of two Split-S half-loops, above) on the
-GPU articulation plant, each with a different (ESKF, PD) tuning, scored by
-position-error RMS against the reference. Because the estimator *and* the controller
-are torch-native and batch-aware, the whole parameter space fits on one GPU and the
-answer comes back in minutes: a stiff `kp` with a responsive-`R` estimate **hugs the
-circuit to ~9 cm RMS**, and the winning gains transfer straight into the single-drone
-`classical_nav` demo. See `src/isaacflight/examples/classical_{sweep,nav}.py`.
+`classical_sweep` flies **4096 gain vectors at once** — every drone tracks the
+same min-snap **saddle circuit** (a closed 3D lap of two Split-S half-loops,
+above) on the GPU articulation plant, each with a different (ESKF, PD) tuning,
+scored by position-error RMS against the reference. Because the estimator _and_
+the controller are torch-native and batch-aware, the whole parameter space fits
+on one GPU and the answer comes back in minutes: a stiff `kp` with a
+responsive-`R` estimate **hugs the circuit to ~9 cm RMS**, and the winning gains
+transfer straight into the single-drone `classical_nav` demo. See
+`src/isaacflight/examples/classical_{sweep,nav}.py`.
 
 ### Running this example
 
@@ -82,13 +85,14 @@ uv run --group isaaclab python -m isaacflight.examples.classical_sweep
 ![a policy threading isaac-drone-racing's figure-8 gate course](docs/media/race.gif)
 
 **Racing.** We replicate
-[isaac-drone-racing](https://github.com/Hs293Go/isaac-drone-racing)'s Isaac port of
+[isaac-drone-racing](https://github.com/Hs293Go/isaac-drone-racing)'s Isaac port
+of
 [TU Delft's end-to-end RL racing controller](https://github.com/tudelft/optimal_quad_control_RL/tree/icra2025)
-and remove its main limitation: base Isaac Sim is single-env, so its training is slow.
-On Isaac Lab, isaacflight batches the course to **4096 environments** and trains in
-minutes on one RTX 3080 — the policy flies **isaac-drone-racing's 8-gate figure-8 to
-32 gates / 100 % survival**, four full laps from every spawn, matching the native
-racer on its own evaluation protocol.
+and remove its main limitation: base Isaac Sim is single-env, so its training is
+slow. On Isaac Lab, isaacflight batches the course to **4096 environments** and
+trains in minutes on one RTX 3080 — the policy flies **isaac-drone-racing's
+8-gate figure-8 to 32 gates / 100 % survival**, four full laps from every spawn,
+matching the native racer on its own evaluation protocol.
 
 ### Running this example
 
@@ -107,15 +111,16 @@ newest checkpoint from `race_train`'s run — `run_name=race` by default; point
 
 ![perception-aware tracking of a drifting target](docs/media/track_drift.gif)
 
-**Perception-aware tracking.** The [PAMPC](https://github.com/uzh-rpg/rpg_mpc) problem
-solved with RL: orbit a target while a body-fixed camera keeps it in the field of
-view — **15 cm contouring error, 100 % FOV at 0.5 m/s drift**. It lives in
-[`getting-started/rl/`](getting-started/rl/) as the worked example of adding a task.
+**Perception-aware tracking.** The [PAMPC](https://github.com/uzh-rpg/rpg_mpc)
+problem solved with RL: orbit a target while a body-fixed camera keeps it in the
+field of view — **15 cm contouring error, 100 % FOV at 0.5 m/s drift**. It lives
+in [`getting-started/rl/`](getting-started/rl/) as the worked example of adding
+a task.
 
 ### Defining a new training task (code overview)
 
-Defining a task is the whole job. Implement the Isaac-free `Task` contract — batched
-`observation`, `reward`, `done`, `reset`, and the obs width `OBS_DIM`:
+Defining a task is the whole job. Implement the Isaac-free `Task` contract —
+batched `observation`, `reward`, `done`, `reset`, and the obs width `OBS_DIM`:
 
 ```python
 import torch
@@ -166,20 +171,84 @@ runner = OnPolicyRunner(RslRlVecEnvWrapper(env), agent_cfg.to_dict(), log_dir, d
 runner.learn(num_learning_iterations=300)
 ```
 
-> [!NOTE]
-> `Task` is part of the Isaac-free kernel: you can unit-test a new task without
-> booting the sim.
+> [!NOTE] `Task` is part of the Isaac-free kernel: you can unit-test a new task
+> without booting the sim.
 
-## 3 · Fly a real autopilot in the loop (SITL)
+## 3 · Transport a slung payload — classical vs RL, one rig
 
-*(demo capture coming — a survey mission with QGroundControl alongside)*
+![a drone carrying a cable-slung payload around its reference ring in wind](docs/media/slung.gif)
 
-PX4 flies the **same** `Vehicle` / `Sensor` contract as the RL and classical stacks,
-over MAVLink HIL lockstep: isaacflight synthesizes the IMU / GPS / baro / mag stream,
-PX4's EKF2 converges on it, and the returned motor commands drive the Isaac
-articulation. The blocking round-trip (and its hang risk) is quarantined in a
-dedicated single-vehicle runner, so parallel RL never inherits it — see
-[`getting-started/sitl/`](getting-started/sitl/) and
+_THE PAYLOAD — not the drone — tracks the orange ring while a 6 m/s wind + 1.5
+m/s gusts work against it; the cable flips amber whenever the load strays past
+10 cm. Rendered by `scripts/viz_slung.py` from a `--dump` rollout — the
+classical and RL reporters share the dump schema, so both render with the same
+script._
+
+**Slung-load transport.** No bespoke "drone with payload" USD: `PayloadCfg`
+composes a cable + payload onto the spawned craft as articulation links (passive
+spherical joints, authored at spawn — PhysX integrates the pendulum), and
+`WindCfg` blows a per-env steady + Ornstein–Uhlenbeck gust field back. The rig
+is validated against closed-form mechanics (free-support pendulum period to 0.3
+%, tether tension exact), and **both control paradigms fly the same rig and
+report the same table**: the classical flat-output cascade (Sreenath et al.)
+holds the payload to **3.7 cm RMS in calm air, 8.1 cm at 6 m/s + gusts**; the RL
+`PayloadTrackTask` policy (wind unobserved) reaches **8.0 → 14.2 cm at 100 %
+survival**. On this gentle rig the model-based cascade still wins — the table is
+the scoreboard an RL policy must beat.
+
+### Running this example
+
+```bash
+# The classical baseline: one batch sweeps the whole wind grid -> the metric table
+uv run --group isaaclab python -m isaacflight.examples.slung_track --headless
+
+# Watch it instead (live viewport, one env per wind climate)
+uv run --group isaaclab python -m isaacflight.examples.slung_track --seeds 1
+
+# Train the RL task on the same rig (wind DR), then score it on the SAME table
+uv run --group isaaclab python -u -m isaacflight.examples.race_train \
+    task=payload_track run_name=payload env.episode_length_s=12 \
+    agent.max_iterations=1500 agent.obs_normalization=true \
+    env.wind_speed_hi=6.0 env.wind_gust_hi=1.5
+uv run --group isaaclab python -u -m isaacflight.examples.slung_eval \
+    task=payload_track run_name=payload agent.obs_normalization=true
+```
+
+Composing the rig is two config fields on the env — it works under any task
+(`env.payload=true` hangs the load under a hover or race policy, for instance):
+
+```python
+from isaacflight import PayloadCfg, WindCfg
+from isaacflight.lab.runner import LabVectorizedEnvCfg
+
+cfg = LabVectorizedEnvCfg()
+cfg.payload = PayloadCfg(cable_length=1.0, payload_mass=0.3)  # cable + load become
+#   articulation links at spawn; State.payload_* carries the load's motion
+cfg.wind = WindCfg(steady=(3.0, 0.0, 0.0), gust_std=1.5)  # drag on body + payload
+```
+
+### Visualizing a rollout
+
+Both reporters record the shared geometry schema with `--dump`; the render is
+Isaac-free (`numpy + matplotlib`, per
+[docs/visualization.md](docs/visualization.md)):
+
+```bash
+uv run --group isaaclab python -m isaacflight.examples.slung_track --headless \
+    --dump slung.npz     # or: slung_eval ... --dump slung.npz for the RL rollout
+uv run python scripts/viz_slung.py slung.npz slung.gif
+```
+
+## 4 · Fly a real autopilot in the loop (SITL)
+
+_(demo capture coming — a survey mission with QGroundControl alongside)_
+
+PX4 flies the **same** `Vehicle` / `Sensor` contract as the RL and classical
+stacks, over MAVLink HIL lockstep: isaacflight synthesizes the IMU / GPS / baro
+/ mag stream, PX4's EKF2 converges on it, and the returned motor commands drive
+the Isaac articulation. The blocking round-trip (and its hang risk) is
+quarantined in a dedicated single-vehicle runner, so parallel RL never inherits
+it — see [`getting-started/sitl/`](getting-started/sitl/) and
 [docs/sitl_integration.md](docs/sitl_integration.md).
 
 ### Running this example
@@ -210,31 +279,33 @@ uv run --group isaaclab --group sitl isaacflight-sitl-launch --agent --px4_termi
 
 ## The API you'll actually touch
 
-| you want to… | reach for |
-| --- | --- |
-| define an RL problem | `Task` — implement `observation` / `reward` / `done` / `reset` + `OBS_DIM` |
-| train it at 4096 envs | `LabVectorizedEnvCfg.task_factory` → `LabVectorizedEnv` (a `DirectRLEnv`) |
-| fly classically | `PDController.set_reference(...)` closing the loop on `Eskf.state()` — both batched |
-| pick / randomize a craft | `load_airframe("sourceone_racer" \| "iris")` (vendored USDs), `MotorDRConfig`, `BodyDrag` |
-| read the state anywhere | `State` — ENU-FLU tensors with NED-FRD accessors at the autopilot boundary |
-| fly a real autopilot | `isaacflight.mavlink.Px4Backend` on the lockstep runner (`getting-started/sitl/`) |
+| you want to…                  | reach for                                                                                                            |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| define an RL problem          | `Task` — implement `observation` / `reward` / `done` / `reset` + `OBS_DIM`                                           |
+| train it at 4096 envs         | `LabVectorizedEnvCfg.task_factory` → `LabVectorizedEnv` (a `DirectRLEnv`)                                            |
+| fly classically               | `PDController.set_reference(...)` closing the loop on `Eskf.state()` — both batched                                  |
+| pick / randomize a craft      | `load_airframe("sourceone_racer" \| "iris")` (vendored USDs), `MotorDRConfig`, `BodyDrag`                            |
+| hang a slung load / blow wind | `PayloadCfg` / `WindCfg` on `LabVectorizedEnvCfg` — composed at spawn; `State.payload_*` + `tension()` read the load |
+| read the state anywhere       | `State` — ENU-FLU tensors with NED-FRD accessors at the autopilot boundary                                           |
+| fly a real autopilot          | `isaacflight.mavlink.Px4Backend` on the lockstep runner (`getting-started/sitl/`)                                    |
 
-Everything is **batch-native** (leading `num_envs` dim) from line one, and the kernel
-imports without booting Isaac — enforced by a test.
+Everything is **batch-native** (leading `num_envs` dim) from line one, and the
+kernel imports without booting Isaac — enforced by a test.
 
 ## Performance
 
-**925,691 env-steps/s at 4096 envs** on an RTX 3080 (PhysX articulation racer + task
-obs/reward + airframe motor model, headless). The kernel and full-env benchmark
-harnesses ship in `scripts/bench_*.py`; measured tables, scaling analysis, and honest
-comparison to the incumbents' published numbers are in
+**925,691 env-steps/s at 4096 envs** on an RTX 3080 (PhysX articulation racer +
+task obs/reward + airframe motor model, headless). The kernel and full-env
+benchmark harnesses ship in `scripts/bench_*.py`; measured tables, scaling
+analysis, and honest comparison to the incumbents' published numbers are in
 [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Learn more
 
-- [Design: the kernel and the two runners](docs/design.md) — why it's shaped this way;
-  the contracts, the execution split, and the three lineages it distills.
+- [Design: the kernel and the two runners](docs/design.md) — why it's shaped
+  this way; the contracts, the execution split, and the three lineages it
+  distills.
 - [docs/benchmarks.md](docs/benchmarks.md) — measured throughput + methodology.
-- [docs/visualization.md](docs/visualization.md) — the figures above: the RTX grid is a
-  live viewport capture; each metric animation is Isaac-free, dump-driven, and
-  reproducible.
+- [docs/visualization.md](docs/visualization.md) — the figures above: the RTX
+  grid is a live viewport capture; each metric animation is Isaac-free,
+  dump-driven, and reproducible.

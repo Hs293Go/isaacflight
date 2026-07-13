@@ -31,6 +31,23 @@ def test_dotted_overrides():
     assert cfg.agent.max_iterations == 400
 
 
+def test_payload_track_fields_parse():
+    """The slung/wind knobs land typed; task=payload_track is a known task name."""
+    cfg = load_run_cfg([
+        "task=payload_track",
+        "env.payload=true",
+        "env.wind_speed_hi=6.0",
+        "env.wind_gust_std=1.0",
+    ])
+    assert cfg.task == "payload_track"
+    assert cfg.env.payload is True
+    assert cfg.env.wind_speed_lo == pytest.approx(0.0)
+    assert cfg.env.wind_speed_hi == pytest.approx(6.0)
+    assert cfg.env.wind_gust_std == pytest.approx(1.0)
+    # fixed-level gusts unless the band is set
+    assert cfg.env.wind_gust_hi == pytest.approx(0.0)
+
+
 def test_unknown_key_raises():
     """Struct mode: a typo'd key fails loudly rather than silently no-op'ing."""
     with pytest.raises(Exception, match="max_iters"):

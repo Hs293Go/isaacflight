@@ -23,14 +23,17 @@ from isaaclab_rl.rsl_rl import (
 )
 
 from isaacflight.lab.runner import LabVectorizedEnvCfg
+from isaacflight.payload import PayloadCfg
 from isaacflight.tasks import (
     DEFAULT_GATE_POS,
     DEFAULT_GATE_YAW,
     FIGURE8_GATE_POS,
     FIGURE8_GATE_YAW,
     HoverTask,
+    PayloadTrackTask,
     RaceTask,
 )
+from isaacflight.wind import WindCfg
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
@@ -60,7 +63,14 @@ def _task_factory(cfg: DictConfig) -> TaskFactory:
         )
     if cfg.task == "hover":
         return HoverTask  # the class IS a (num_envs, device) -> Task factory
-    raise ValueError(f"unknown task '{cfg.task}' (use 'hover' | 'race')")
+    if cfg.task == "payload_track":
+        # The task's cable length must match the rig make_env_cfg composes -- both
+        # read the PayloadCfg defaults, the single source for the rig geometry.
+        length = PayloadCfg().cable_length
+        return lambda n, d: PayloadTrackTask(n, d, cable_length=length)
+    raise ValueError(
+        f"unknown task '{cfg.task}' (use 'hover' | 'race' | 'payload_track')"
+    )
 
 
 def make_env_cfg(
@@ -79,6 +89,25 @@ def make_env_cfg(
     env_cfg.max_thrust = cfg.env.max_thrust  # optional max-thrust override
     env_cfg.dr_max_thrust = cfg.env.dr_max_thrust  # per-env motor DR bands
     env_cfg.dr_tau = cfg.env.dr_tau
+    # Slung rig + wind: the payload task cannot fly without its rig, so it is
+    # force-enabled; the wind fields assemble a WindCfg (speed band -> per-episode
+    # steady speed + heading DR via WindField.reset).
+    if cfg.env.payload or cfg.task == "payload_track":
+        env_cfg.payload = PayloadCfg()
+    windy = (
+        cfg.env.wind_gust_std > 0.0
+        or cfg.env.wind_gust_hi > 0.0
+        or cfg.env.wind_speed_hi > 0.0
+    )
+    if windy:
+        band = cfg.env.wind_speed_lo, cfg.env.wind_speed_hi
+        env_cfg.wind = WindCfg(
+            gust_std=cfg.env.wind_gust_std,
+            steady_speed_range=band if cfg.env.wind_speed_hi > 0.0 else None,
+            gust_std_range=(
+                (0.0, cfg.env.wind_gust_hi) if cfg.env.wind_gust_hi > 0.0 else None
+            ),
+        )
     # The env self-wires the airframe USD onto the scene from env_cfg.airframe.
     return env_cfg
 

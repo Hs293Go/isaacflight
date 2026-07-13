@@ -19,6 +19,13 @@ Classical control (no RL):
   - classical_sweep  [report] GPU-parallel gain sweep on the Isaac plant: N (ESKF, PD)
                               tunings in one batch -> the best tracking gains.
 
+Slung payload (the composed PayloadCfg rig; THE PAYLOAD tracks a ring in wind):
+  - slung_track  [report] classical baseline -- quasi-static flat-output cascade over
+                          the stock PD, swept across a wind-condition grid -> the table
+  - slung_eval   [report] a trained task=payload_track policy (race_train trains it;
+                          needs agent.obs_normalization=true if trained so) rolled on
+                          the SAME grid + metrics -> row-for-row vs the classical table
+
 SITL -- PX4-over-MAVLink flies the Isaac drone (needs `--group sitl`; evolving):
   - sitl_offboard      [demo]   OFFBOARD -- WE own the setpoints; --mode position
                                 (hover / --square route) or rate (body-rate policy seam)
