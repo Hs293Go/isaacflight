@@ -14,7 +14,8 @@ recipes; agent.resume=<model_N.pt> continues a run.
                          (IDR eval_compare protocol). Headless = the report; WINDOWED
                          (drop --headless) = the same rollout live with gate frames
                          drawn in; --dump feeds scripts/viz_race.py
-  (the blessed policy needs agent.obs_normalization=true at eval)
+  (evals recall task/obs-norm from the run's run_cfg.yaml sidecar; pre-sidecar
+   runs still pass agent.obs_normalization=true etc. explicitly)
 
 Classical control (no RL):
   - classical_nav    [demo]   PD + ESKF flies a free-flyer through waypoints on the

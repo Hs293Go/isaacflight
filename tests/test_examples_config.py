@@ -48,6 +48,34 @@ def test_payload_track_fields_parse():
     assert cfg.env.wind_gust_hi == pytest.approx(0.0)
 
 
+def test_recall_run_cfg_reads_the_sidecar_with_cli_priority(tmp_path):
+    """Recall order: defaults <- run_cfg.yaml <- CLI; explicit checkpoint skips it."""
+    from omegaconf import OmegaConf
+
+    from isaacflight.examples._config import recall_run_cfg
+
+    run = tmp_path / "p1"
+    run.mkdir(parents=True)
+    trained = load_run_cfg([
+        "task=payload_track",
+        "agent.obs_normalization=true",
+        "run_name=p1",
+        f"log_root={tmp_path}",
+    ])
+    OmegaConf.save(trained, run / "run_cfg.yaml")
+
+    args = [f"log_root={tmp_path}", "run_name=p1"]
+    cfg = recall_run_cfg(args)  # the sidecar supplies task + obs-norm
+    assert cfg.task == "payload_track"
+    assert cfg.agent.obs_normalization is True
+    cfg = recall_run_cfg([*args, "task=race"])  # explicit CLI still wins
+    assert cfg.task == "race"
+    cfg = recall_run_cfg([*args, "play.checkpoint=x.pt"])  # explicit ckpt: no recall
+    assert cfg.task == "race" and cfg.agent.obs_normalization is False
+    cfg = recall_run_cfg([f"log_root={tmp_path}", "run_name=missing"])  # no sidecar
+    assert cfg.task == "race"
+
+
 def test_agent_resume_parses():
     """agent.resume is None by default and takes a checkpoint path override."""
     assert load_run_cfg([]).agent.resume is None

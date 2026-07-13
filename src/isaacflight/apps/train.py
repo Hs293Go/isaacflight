@@ -45,6 +45,7 @@ def main() -> None:
     sim_app = app_launcher.app
 
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+    from omegaconf import OmegaConf
     from rsl_rl.runners import OnPolicyRunner
 
     from isaacflight.examples._builders import make_agent_cfg, make_env_cfg
@@ -61,6 +62,10 @@ def main() -> None:
         agent_cfg = make_agent_cfg(cfg, device=args.device)
 
         log_dir = log_dir_for(cfg)
+        # The recall sidecar: evals pointed at this run_name recover the task,
+        # obs-normalization, and env knobs automatically (examples._config).
+        log_dir.mkdir(parents=True, exist_ok=True)
+        OmegaConf.save(cfg, log_dir / "run_cfg.yaml")
         print(
             f"[train] task={cfg.task} num_envs={cfg.env.num_envs} "
             f"iters={cfg.agent.max_iterations} device={args.device} "

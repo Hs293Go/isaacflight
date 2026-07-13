@@ -17,8 +17,12 @@ ONE program, three outputs (watching and scoring are the same rollout):
   * `--dump race.npz`         -- geometry for the Isaac-free renderer
     (`scripts/viz_race.py race.npz media/race.gif`; docs/visualization.md).
 
+The run's `run_cfg.yaml` sidecar (written by the trainer) recalls the task and
+obs-normalization automatically -- `run_name` is all a sidecar'd run needs; explicit
+flags still override, and runs older than the sidecar pass them as before.
+
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
-        isaacflight.examples.race_eval task=race run_name=race_gf \
+        isaacflight.examples.race_eval run_name=race_gf \
         play.num_envs=256 env.episode_length_s=12 --headless
 """
 
@@ -48,13 +52,22 @@ import torch  # noqa: E402
 
 from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa: E402
 from isaacflight.examples._config import (  # noqa: E402
-    load_run_cfg,
     log_dir_for,
+    recall_run_cfg,
     resolve_checkpoint,
 )
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 
 _OUT = "/tmp/isaacflight_race_eval.txt"  # noqa: S108  (pollable verdict mirror)
+
+
+def _require_race_task(cfg) -> None:
+    """Refuse non-race runs (their obs/protocol make gate metrics meaningless)."""
+    if cfg.task != "race":
+        raise ValueError(
+            f"run '{cfg.run_name}' was trained on task={cfg.task}; race_eval scores "
+            "gate racing -- use that family's eval (e.g. slung_eval)"
+        )
 
 
 class _ShowcaseEnv(LabVectorizedEnv):
@@ -113,7 +126,8 @@ class _ShowcaseEnv(LabVectorizedEnv):
 
 lines = []
 try:
-    cfg = load_run_cfg(overrides)
+    cfg = recall_run_cfg(overrides)  # task/obs-norm recalled from run_cfg.yaml
+    _require_race_task(cfg)
     log_dir = log_dir_for(cfg)
     ckpt = resolve_checkpoint(cfg)
 

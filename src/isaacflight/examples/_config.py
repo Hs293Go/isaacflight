@@ -103,6 +103,28 @@ def load_run_cfg(overrides: list[str]) -> DictConfig:
     return cast("DictConfig", merged)
 
 
+def recall_run_cfg(overrides: list[str]) -> DictConfig:
+    """Run-dir recall for evals: defaults <- the run's saved train cfg <- CLI.
+
+    The trainer writes ``run_cfg.yaml`` beside the checkpoints, so pointing an eval
+    at a ``run_name`` recalls the task, obs-normalization, and env knobs the
+    checkpoint was trained with -- no hand-matched flags. Explicit CLI overrides
+    still win, and an explicit ``play.checkpoint=`` skips recall entirely (the run
+    dir is not that checkpoint's provenance). Runs predating the sidecar fall back
+    to plain `load_run_cfg` semantics.
+    """
+    base = OmegaConf.structured(RunCfg)
+    cli = OmegaConf.from_dotlist(list(overrides))
+    probe = cast("DictConfig", OmegaConf.merge(base, cli))
+    if probe.play.checkpoint:
+        return probe
+    sidecar = log_dir_for(probe) / "run_cfg.yaml"
+    if not sidecar.exists():
+        return probe
+    merged = OmegaConf.merge(base, OmegaConf.load(sidecar), cli)
+    return cast("DictConfig", merged)
+
+
 def log_dir_for(cfg: DictConfig) -> Path:
     """Run log/checkpoint dir: cfg.log_root (or ./train_out) / run_name.
 

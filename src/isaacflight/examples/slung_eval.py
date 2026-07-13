@@ -17,9 +17,13 @@ ONE program, three outputs (watching and scoring are the same rollout):
   * `--dump out.npz`         -- geometry for the Isaac-free post-hoc renderer,
     `scripts/viz_slung.py` (the record -> render split; one schema with slung_track).
 
+The run's `run_cfg.yaml` sidecar (written by the trainer) recalls the task and
+obs-normalization automatically -- `run_name` is all a sidecar'd run needs; explicit
+flags still override, and runs older than the sidecar pass them as before.
+
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab python -u -m \
-        isaacflight.examples.slung_eval task=payload_track run_name=payload_v1 \
-        agent.obs_normalization=true --seeds 1   # 6 rigs, one per climate, windowed
+        isaacflight.examples.slung_eval run_name=payload \
+        --seeds 1   # 6 rigs, one per climate, windowed
 """
 
 import argparse
@@ -48,7 +52,10 @@ import torch  # noqa: E402
 
 from isaacflight import WindCfg, WindField  # noqa: E402
 from isaacflight.examples._builders import make_agent_cfg, make_env_cfg  # noqa: E402
-from isaacflight.examples._config import load_run_cfg, resolve_checkpoint  # noqa: E402
+from isaacflight.examples._config import (  # noqa: E402
+    recall_run_cfg,
+    resolve_checkpoint,
+)
 from isaacflight.lab.runner import LabVectorizedEnv  # noqa: E402
 
 _STEADY = (0.0, 3.0, 6.0)  # the classical table's wind grid (slung_track)
@@ -91,15 +98,18 @@ class _ShowcaseEnv(LabVectorizedEnv):
 
 
 def _require_payload_task(cfg) -> None:
-    """Refuse non-payload checkpoints (their obs/task make the table meaningless)."""
+    """Refuse non-payload runs (their obs/task make the wind table meaningless)."""
     if cfg.task != "payload_track":
-        raise ValueError("slung_eval evaluates task=payload_track checkpoints")
+        raise ValueError(
+            f"run '{cfg.run_name}' was trained on task={cfg.task}; slung_eval scores "
+            "payload tracking -- use that family's eval (e.g. race_eval)"
+        )
 
 
 lines = []
 ok = False
 try:
-    cfg = load_run_cfg(overrides)
+    cfg = recall_run_cfg(overrides)  # task/obs-norm recalled from run_cfg.yaml
     _require_payload_task(cfg)
     ckpt = resolve_checkpoint(cfg)
 

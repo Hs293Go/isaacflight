@@ -226,9 +226,12 @@ uv run --group isaaclab isaacflight-train \
     task=payload_track run_name=payload env.episode_length_s=12 \
     agent.max_iterations=1500 agent.obs_normalization=true \
     env.wind_speed_hi=6.0 env.wind_gust_hi=1.5
-uv run --group isaaclab python -u -m isaacflight.examples.slung_eval \
-    task=payload_track run_name=payload agent.obs_normalization=true
+uv run --group isaaclab python -u -m isaacflight.examples.slung_eval run_name=payload
 ```
+
+The eval recalls the task and obs-normalization from the run's `run_cfg.yaml`
+(written by the trainer), so `run_name` is all it needs; explicit flags still
+override, and pre-sidecar runs pass them as before.
 
 Watch it live instead of headless: the SAME eval renders in the RTX viewport when
 run without `--headless` (`--seeds 1` gives six rigs, one per wind climate, rings and
