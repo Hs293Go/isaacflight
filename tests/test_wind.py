@@ -12,7 +12,12 @@ import pytest
 import torch
 
 from isaacflight import State
-from isaacflight.payload import PayloadCfg, box_inertia_diag, cylinder_inertia_diag
+from isaacflight.payload import (
+    PayloadCfg,
+    VariableLengthPayloadCfg,
+    box_inertia_diag,
+    cylinder_inertia_diag,
+)
 from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
 
@@ -142,6 +147,21 @@ def test_payload_cfg_validation_and_derived():
         PayloadCfg(segments=0)
     with pytest.raises(ValueError, match="drag_cd"):
         PayloadCfg(drag_cd=-1.0)
+
+
+def test_variable_payload_cfg_lengths_masses_and_validation():
+    """The active rig exposes total-length limits and hanging mass explicitly."""
+    cfg = VariableLengthPayloadCfg()
+    assert cfg.rod_a_length == cfg.rod_b_length == pytest.approx(0.3)
+    assert cfg.initial_extension == pytest.approx(0.4)
+    assert cfg.max_extension == pytest.approx(0.8)
+    assert cfg.cable_mass == pytest.approx(0.04)
+    assert cfg.hanging_mass == pytest.approx(0.565)
+    assert cfg.cda == pytest.approx(1.05 * 0.08**2)
+    with pytest.raises(ValueError, match="minimum_length"):
+        VariableLengthPayloadCfg(minimum_length=0.0)
+    with pytest.raises(ValueError, match="minimum_length <= initial_length"):
+        VariableLengthPayloadCfg(initial_length=0.5)
 
 
 def test_inertia_helpers_match_closed_form():

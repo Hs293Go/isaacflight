@@ -15,10 +15,17 @@ Vehicle=Articulation, Sensor, Backend, Actuation, Task, Runner — all batched.
 from isaacflight import conversions, so3
 from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
+from isaacflight.cable_control import CableControllerCfg, CablePdL1Controller
 from isaacflight.classical_gnc.control import PDController
 from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
-from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
-from isaacflight.payload import PayloadCfg
+from isaacflight.motor import (
+    IdentifiedLaggedMotor,
+    InstantMotor,
+    LaggedMotor,
+    Motor,
+    MotorDRConfig,
+)
+from isaacflight.payload import PayloadCfg, VariableLengthPayloadCfg
 from isaacflight.quadrotor import BodyDrag, Quadrotor
 from isaacflight.runners import LockstepRunner, Runner, VectorizedRunner
 from isaacflight.sensors import (
@@ -48,11 +55,14 @@ __all__ = [
     "BarometerMeasurement",
     "BarometerNoiseConfig",
     "BodyDrag",
+    "CableControllerCfg",
+    "CablePdL1Controller",
     "Eskf",
     "EskfConfig",
     "Imu",
     "ImuMeasurement",
     "ImuNoiseConfig",
+    "IdentifiedLaggedMotor",
     "InstantMotor",
     "LaggedMotor",
     "LocalPosition",
@@ -73,6 +83,7 @@ __all__ = [
     "Task",
     "TaskFactory",
     "VectorizedRunner",
+    "VariableLengthPayloadCfg",
     "Vehicle",
     "WindCfg",
     "WindField",

@@ -63,6 +63,7 @@ class Quadrotor:
         kappa: float,
         motor: Motor,
         drag: BodyDrag | None = None,
+        thrust_axis: torch.Tensor | tuple[float, float, float] = (0.0, 0.0, 1.0),
     ):
         """Define the rotor geometry, the motor model, and (optionally) body drag.
 
@@ -83,6 +84,11 @@ class Quadrotor:
         self._kappa = float(kappa)
         self._motor = motor
         self._drag = drag
+        self._thrust_axis = torch.as_tensor(thrust_axis, dtype=torch.float32)
+        if self._thrust_axis.shape != (3,) or not torch.isclose(
+            self._thrust_axis.norm(), torch.tensor(1.0), atol=1e-6
+        ):
+            raise ValueError("thrust_axis must be a unit 3-vector")
         self._n_rotors = self._rx.shape[0]
 
     def thrusts(
@@ -124,6 +130,11 @@ class Quadrotor:
         return self._motor.state
 
     @property
+    def motor(self) -> Motor:
+        """The configured motor model for plant-specific command calibration."""
+        return self._motor
+
+    @property
     def has_drag(self) -> bool:
         """True when the airframe carries a `BodyDrag` model."""
         return self._drag is not None
@@ -137,11 +148,22 @@ class Quadrotor:
         """The (rotor_x, rotor_y) positions [m] -- the canonical rotor order."""
         return self._rx, self._ry
 
+    @property
+    def rotor_directions(self) -> torch.Tensor:
+        """Per-rotor yaw-reaction signs in canonical rotor order."""
+        return self._yaw
+
+    @property
+    def thrust_axis(self) -> torch.Tensor:
+        """Rotor-link local unit vector along positive propeller thrust."""
+        return self._thrust_axis
+
     def to(self, device: torch.device | str) -> Quadrotor:
         """Move the geometry and the motor state to `device`; returns self."""
         self._rx = self._rx.to(device)
         self._ry = self._ry.to(device)
         self._yaw = self._yaw.to(device)
+        self._thrust_axis = self._thrust_axis.to(device)
         self._motor.to(device)
         if self._drag is not None:
             self._drag.to(device)

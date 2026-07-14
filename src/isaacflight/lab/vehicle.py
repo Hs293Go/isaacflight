@@ -40,7 +40,10 @@ class ArticulationVehicle(Vehicle):
         body_name: str = "body",
         plant: Plant | None = None,
         rotor_xy: tuple[torch.Tensor, torch.Tensor] | None = None,
+        rotor_axis: torch.Tensor | None = None,
         payload_body_name: str | None = None,
+        winch_joint_name: str | None = None,
+        minimum_cable_length: float = 0.0,
     ):
         """Wrap an `Articulation`.
 
@@ -59,6 +62,9 @@ class ArticulationVehicle(Vehicle):
             payload_body_name: the slung payload link (a `PayloadCfg` rig composed by
                 `isaacflight.lab.slung`); enables the `State` payload fields, the
                 `payload_force` channel, and `tension()`. None = no rig.
+            winch_joint_name: optional prismatic joint whose position is cable
+                extension. Enables the active-cable fields on ``State``.
+            minimum_cable_length: rigid baseline added to prismatic extension [m].
         """
         self._art = articulation
         self._env_origins = env_origins
@@ -70,6 +76,22 @@ class ArticulationVehicle(Vehicle):
             if payload_body_name is not None
             else None
         )
+        self._winch_id = (
+            articulation.find_joints(winch_joint_name)[0]
+            if winch_joint_name is not None
+            else None
+        )
+        self._minimum_cable_length = float(minimum_cable_length)
+        self._rotor_axis = (
+            torch.tensor([0.0, 0.0, 1.0], device=env_origins.device)
+            if rotor_axis is None
+            else rotor_axis.to(env_origins)
+        )
+        if self._winch_id is not None and len(self._winch_id) != 1:
+            raise ValueError(
+                f"winch joint '{winch_joint_name}' resolved to "
+                f"{len(self._winch_id)} DOFs"
+            )
         # Force-at-links (favored): apply each rotor's thrust at its rotor link, so
         # PhysX forms the r x F roll/pitch -- no manual moment-arm mixing. Resolve the
         # rotor-link body_ids (multi-body USD); the combined [rotor links..., base body]
@@ -79,6 +101,13 @@ class ArticulationVehicle(Vehicle):
         self._link_ids = (
             list(rotor_ids) + list(self._body_id) if len(rotor_ids) else None
         )
+        self._rotor_joint_ids: list[int] = []
+        for rotor_id in rotor_ids:
+            rotor_name = articulation.body_names[int(rotor_id)]
+            suffix = rotor_name.removeprefix("rotor")
+            joint_ids = articulation.find_joints(f"joint{suffix}")[0]
+            if len(joint_ids) == 1:
+                self._rotor_joint_ids.append(int(joint_ids[0]))
         if rotor_xy is not None and self._link_ids is not None:
             self._assert_rotor_order(rotor_xy)
         self._prev_vel = torch.zeros_like(articulation.data.root_lin_vel_w)
@@ -92,28 +121,56 @@ class ArticulationVehicle(Vehicle):
         identical across the repeated post-physics reads.
         """
         d = self._art.data
-        acc = (d.root_lin_vel_w - self._prev_vel) / self._dt
+        bid = self._body_id[0]
+        body_pos = d.body_pos_w[:, bid]
+        body_quat = d.body_quat_w[:, bid]
+        body_linear_velocity = d.body_lin_vel_w[:, bid]
+        body_attitude = conversions.quat_wxyz_to_xyzw(body_quat)
+        body_angular_velocity = so3.quat_rotate(
+            so3.quat_conjugate(body_attitude), d.body_ang_vel_w[:, bid]
+        )
+        acc = (body_linear_velocity - self._prev_vel) / self._dt
         payload_pos = payload_vel = None
         if self._payload_id is not None:
             pid = self._payload_id[0]
             payload_pos = d.body_pos_w[:, pid] - self._env_origins
             payload_vel = d.body_lin_vel_w[:, pid].clone()
+        cable_length = cable_velocity = None
+        if self._winch_id is not None:
+            jid = self._winch_id[0]
+            cable_length = d.joint_pos[:, jid].clone() + self._minimum_cable_length
+            cable_velocity = d.joint_vel[:, jid].clone()
         # position/attitude/accel are fresh tensors (subtraction / fancy-index / arith);
         # the two velocities are raw views into the data buffer, so clone them -- a
         # snapshotted State must not mutate when later physics updates the buffer.
         return State(
-            position=d.root_pos_w - self._env_origins,
-            attitude=conversions.quat_wxyz_to_xyzw(d.root_quat_w),
-            linear_velocity=d.root_lin_vel_w.clone(),
-            angular_velocity=d.root_ang_vel_b.clone(),
+            position=body_pos - self._env_origins,
+            attitude=body_attitude,
+            linear_velocity=body_linear_velocity.clone(),
+            angular_velocity=body_angular_velocity,
             linear_acceleration=acc,
             payload_position=payload_pos,
             payload_velocity=payload_vel,
+            cable_length=cable_length,
+            cable_velocity=cable_velocity,
         )
+
+    @property
+    def winch_joint_id(self) -> int:
+        """Prismatic winch DOF index inside the articulation."""
+        if self._winch_id is None:
+            raise ValueError("no active winch joint configured")
+        return int(self._winch_id[0])
+
+    @property
+    def rotor_joint_ids(self) -> tuple[int, ...]:
+        """Rotor revolute DOFs ordered exactly like the force-at-links rotor tensor."""
+        return tuple(self._rotor_joint_ids)
 
     def commit_step(self) -> None:
         """Latch current velocity as the next accel baseline (pre-physics, 1x/step)."""
-        self._prev_vel = self._art.data.root_lin_vel_w.clone()
+        bid = self._body_id[0]
+        self._prev_vel = self._art.data.body_lin_vel_w[:, bid].clone()
 
     def apply_actuation(self, actuation: Actuation) -> None:
         """Apply the rotor forces/wrench and any joint efforts/positions."""
@@ -124,7 +181,7 @@ class ArticulationVehicle(Vehicle):
             t = actuation.rotor_thrust
             n = t.shape[-1]
             forces = t.new_zeros((*t.shape[:-1], len(self._link_ids), 3))
-            forces[..., :n, 2] = t  # +z thrust at each rotor link (link-local frame)
+            forces[..., :n, :] = t[..., None] * self._rotor_axis
             torques = forces.new_zeros(forces.shape)
             if actuation.body_force is not None:
                 forces[..., n, :] = actuation.body_force  # COM body force (drag/ground)

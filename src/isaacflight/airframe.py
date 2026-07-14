@@ -20,7 +20,7 @@ from pathlib import Path
 from omegaconf import MISSING, OmegaConf
 
 from isaacflight.assets import asset_path
-from isaacflight.motor import InstantMotor, LaggedMotor, Motor
+from isaacflight.motor import IdentifiedLaggedMotor, InstantMotor, LaggedMotor, Motor
 from isaacflight.quadrotor import BodyDrag, Quadrotor
 
 # Packaged next to this module so installed wheels and the repo checkout both work.
@@ -32,11 +32,15 @@ _GRAVITY = 9.81
 class MotorCfg:
     """The command->thrust model: `instant` (linear) or `lagged` (lag + dW)."""
 
-    kind: str = "instant"  # "instant" | "lagged"
+    kind: str = "instant"  # "instant" | "lagged" | "identified"
     max_thrust: float | None = None  # fixed per-rotor thrust [N] ...
     twr: float | None = None  # ... OR derive max_thrust = twr * mass * g / n_rotors
     tau_inc: float = 0.03  # lagged: spin-up time constant [s]
     tau_dec: float = 0.03  # lagged: spin-down time constant [s]
+    rotor_constant: float | None = None  # identified: thrust / omega^2 [N s^2]
+    omega_idle: float = 0.0  # identified: armed idle speed [rad/s]
+    omega_max: float = 0.0  # identified: full-throttle speed [rad/s]
+    rotor_lambda: float = 0.0  # identified: first-order bandwidth [1/s]
 
 
 @dataclass
@@ -55,6 +59,7 @@ class AirframeCfg:
     rotor_x: list[float] = MISSING  # (n,) body-FLU forward rotor offsets [m]
     rotor_y: list[float] = MISSING  # (n,) body-FLU left rotor offsets [m]
     yaw_signs: list[float] = MISSING  # (n,) per-rotor spin sign in FRD-z (+1/-1)
+    thrust_axis: list[float] = field(default_factory=lambda: [0.0, 0.0, 1.0])
     kappa: float = 0.0157  # drag-to-thrust ratio cq/ct (steady yaw per unit thrust)
     motor: MotorCfg = field(default_factory=MotorCfg)
     drag: DragCfg = field(default_factory=DragCfg)
@@ -97,6 +102,18 @@ def build_motor(
     cfg: MotorCfg, num_envs: int, device, mass: float | None = None, n_rotors: int = 4
 ) -> Motor:
     """Build the `Motor` from the spec (derives max_thrust from `twr * mass` if set)."""
+    if cfg.kind == "identified":
+        if cfg.rotor_constant is None:
+            raise ValueError("identified motor needs rotor_constant")
+        return IdentifiedLaggedMotor(
+            cfg.rotor_constant,
+            cfg.omega_idle,
+            cfg.omega_max,
+            cfg.rotor_lambda,
+            num_envs,
+            n_rotors,
+            device,
+        )
     max_thrust = cfg.max_thrust
     if cfg.twr is not None:
         if mass is None:
@@ -114,7 +131,10 @@ def build_motor(
             tau_dec=cfg.tau_dec,
         )
     if cfg.kind != "instant":
-        raise ValueError(f"unknown motor kind '{cfg.kind}' (use 'instant' | 'lagged')")
+        raise ValueError(
+            f"unknown motor kind '{cfg.kind}' "
+            "(use 'instant' | 'lagged' | 'identified')"
+        )
     return InstantMotor(max_thrust, num_envs, device)
 
 
@@ -128,5 +148,13 @@ def build_quadrotor(
     drag = None
     if any(cfg.drag.linear) or any(cfg.drag.quadratic):
         drag = BodyDrag(tuple(cfg.drag.linear), tuple(cfg.drag.quadratic))
-    quad = Quadrotor(cfg.rotor_x, cfg.rotor_y, cfg.yaw_signs, cfg.kappa, motor, drag)
+    quad = Quadrotor(
+        cfg.rotor_x,
+        cfg.rotor_y,
+        cfg.yaw_signs,
+        cfg.kappa,
+        motor,
+        drag,
+        thrust_axis=cfg.thrust_axis,
+    )
     return quad.to(device)

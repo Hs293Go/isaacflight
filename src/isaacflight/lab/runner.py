@@ -30,10 +30,10 @@ import torch
 from isaacflight import Actuation, so3
 from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.assets import asset_path
-from isaacflight.lab.slung import author_slung_rig
+from isaacflight.lab.slung import author_slung_rig, author_variable_slung_rig
 from isaacflight.lab.vehicle import ArticulationVehicle
 from isaacflight.motor import MotorDRConfig
-from isaacflight.payload import PayloadCfg
+from isaacflight.payload import PayloadCfg, VariableLengthPayloadCfg
 from isaacflight.task import TaskFactory
 from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
@@ -74,7 +74,7 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     dr_max_thrust: float = 0.0  # e.g. 0.1 -> per-env KF in [0.9, 1.1] x nominal
     dr_tau: float = 0.0  # motor time-constant band (classical plant only)
     # Slung-payload rig + wind field (both optional; None = the plain free-flyer).
-    payload: PayloadCfg | None = None  # composed at spawn by isaacflight.lab.slung
+    payload: PayloadCfg | VariableLengthPayloadCfg | None = None
     wind: WindCfg | None = None  # per-env wind; drag forces on the body + payload
 
 
@@ -121,7 +121,7 @@ class LabVectorizedEnv(DirectRLEnv):
         # inflate the craft -- a twr motor spec sizes thrust for the DRONE alone.
         masses = self._robot.root_physx_view.get_masses()[0]
         rig_ids = (
-            self._robot.find_bodies("cable_.*|payload")[0]
+            self._robot.find_bodies("cable_.*|rod_[ab]|payload")[0]
             if cfg.payload is not None
             else []
         )
@@ -138,7 +138,18 @@ class LabVectorizedEnv(DirectRLEnv):
             dt=self.cfg.sim.dt,
             body_name="body",
             rotor_xy=self._quad.rotor_offsets,  # assert link order == geometry order
+            rotor_axis=self._quad.thrust_axis,
             payload_body_name="payload" if cfg.payload is not None else None,
+            winch_joint_name=(
+                "joint_winch"
+                if isinstance(cfg.payload, VariableLengthPayloadCfg)
+                else None
+            ),
+            minimum_cable_length=(
+                cfg.payload.minimum_length
+                if isinstance(cfg.payload, VariableLengthPayloadCfg)
+                else 0.0
+            ),
         )
         self._wind = None
         if cfg.wind is not None:
@@ -164,11 +175,13 @@ class LabVectorizedEnv(DirectRLEnv):
         if self.cfg.payload is not None:
             # Compose the slung rig into the env_0 template: after the vehicle spawn,
             # BEFORE clone_environments, so the rig + joints replicate with the env.
-            author_slung_rig(
-                self.scene.stage,
-                self.scene.env_prim_paths[0] + "/Robot",
-                self.cfg.payload,
-            )
+            rig_path = self.scene.env_prim_paths[0] + "/Robot"
+            if isinstance(self.cfg.payload, VariableLengthPayloadCfg):
+                author_variable_slung_rig(
+                    self.scene.stage, rig_path, self.cfg.payload
+                )
+            else:
+                author_slung_rig(self.scene.stage, rig_path, self.cfg.payload)
         ground = sim_utils.GroundPlaneCfg(color=None)  # keep the USD blue grid
         ground.func("/World/ground", ground)
         self.scene.clone_environments(copy_from_source=False)
@@ -250,7 +263,14 @@ class LabVectorizedEnv(DirectRLEnv):
             zeros = torch.zeros(
                 (len(env_ids), self._robot.num_joints), device=self.device
             )
-            self._robot.write_joint_state_to_sim(zeros, zeros, env_ids=env_ids)
+            joint_pos = zeros.clone()
+            if isinstance(self.cfg.payload, VariableLengthPayloadCfg):
+                joint_pos[:, self._vehicle.winch_joint_id] = (
+                    self.cfg.payload.initial_extension
+                )
+            self._robot.write_joint_state_to_sim(
+                joint_pos, zeros, env_ids=env_ids
+            )
         if self._wind is not None:  # redraw the gust (+ DR steady) for these envs
             self._wind.reset(env_ids)
         spawn = None  # task-less env (sweep) -> falls through to the env-default spawn

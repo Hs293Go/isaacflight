@@ -126,5 +126,7 @@ nav:
       - "RL Control Policies: Training and Evaluation": rl_policies.md
       - "Integration with SITL": sitl_integration.md
   - Benchmarks: benchmarks.md
+  - Slung-load PPO:
+      - Training, Simulation, and Backup: slung-load/ppo-training-and-simulation.md
   - Visualization: visualization.md
   - API reference: reference/

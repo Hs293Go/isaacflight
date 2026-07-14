@@ -1,0 +1,20 @@
+# FSC X650 bare frame. The USD remains owned by the read-only Pegasus checkout;
+# override ISAACFLIGHT_X650_USD when that checkout lives elsewhere.
+usd: ${oc.env:ISAACFLIGHT_X650_USD,/home/longhao/source/fsc_PegasusSimulator/extensions/fsc_aerial_manipulation/fsc_aerial_manipulation/rotorcraft/assets/x650.usd}
+# 650.3 mm motor-to-motor diagonal, ordered exactly as Isaac's articulation body
+# tensor resolves rotor.* in x650.usd: front-right, rear-left, front-left,
+# rear-right. These are reaction signs for Quadrotor's leading-minus yaw convention;
+# physical visual spin uses their negative, matching Pegasus rot_dir.
+rotor_x: [0.229907, -0.229907, 0.229907, -0.229907]
+rotor_y: [-0.229907, 0.229907, 0.229907, -0.229907]
+yaw_signs: [1, 1, -1, -1]
+# The X650/Pegasus model applies propeller thrust along rotor-link local +Z.
+thrust_axis: [0.0, 0.0, 1.0]
+# Bench-fit rolling-moment coefficient / rotor thrust coefficient.
+kappa: 0.01844265592762966
+motor:
+  kind: identified
+  rotor_constant: 4.536223e-05 # N/(rad/s)^2, MN4014 + 15x5 bench fit
+  omega_idle: 81.8374 # rad/s, measured armed idle
+  omega_max: 817.5911 # rad/s, measured full throttle
+  rotor_lambda: 10.51 # 1/s, lag_all/lag_filtered mean (~95 ms)

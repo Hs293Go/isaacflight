@@ -26,6 +26,8 @@ class State:
         payload_position: (..., 3) ENU position of the slung payload's center, or
             None for a vehicle without a payload rig (`PayloadCfg`).
         payload_velocity: (..., 3) ENU world velocity of the slung payload, or None.
+        cable_length: (...) active-cable total length [m], or None for a fixed rig.
+        cable_velocity: (...) active-cable extension rate [m/s], or None.
     """
 
     position: torch.Tensor
@@ -35,6 +37,8 @@ class State:
     linear_acceleration: torch.Tensor
     payload_position: torch.Tensor | None = None
     payload_velocity: torch.Tensor | None = None
+    cable_length: torch.Tensor | None = None
+    cable_velocity: torch.Tensor | None = None
 
     def position_ned(self) -> torch.Tensor:
         """Position in NED (for autopilot/SITL backends)."""

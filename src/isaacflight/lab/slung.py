@@ -18,7 +18,12 @@ from __future__ import annotations
 
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
-from isaacflight.payload import PayloadCfg, box_inertia_diag, cylinder_inertia_diag
+from isaacflight.payload import (
+    PayloadCfg,
+    VariableLengthPayloadCfg,
+    box_inertia_diag,
+    cylinder_inertia_diag,
+)
 
 
 def _find_body(robot: Usd.Prim, name: str) -> Usd.Prim:
@@ -38,12 +43,18 @@ def _rigid_xform(
     translation: tuple[float, float, float],
     mass: float,
     inertia: tuple[float, float, float],
+    orientation_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
 ) -> Usd.Prim:
     """An Xform rigid body at `translation` (robot-local) with explicit mass/inertia."""
     prim = stage.DefinePrim(Sdf.Path(path), "Xform")
     xform = UsdGeom.Xformable(prim)
     xform.ClearXformOpOrder()
     xform.AddTranslateOp().Set(Gf.Vec3f(*map(float, translation)))
+    if orientation_wxyz != (1.0, 0.0, 0.0, 0.0):
+        w, x, y, z = orientation_wxyz
+        xform.AddOrientOp().Set(
+            Gf.Quatf(float(w), Gf.Vec3f(float(x), float(y), float(z)))
+        )
     UsdPhysics.RigidBodyAPI.Apply(prim)
     mass_api = UsdPhysics.MassAPI.Apply(prim)
     mass_api.CreateMassAttr().Set(float(mass))
@@ -71,6 +82,26 @@ def _spherical_joint(
     joint.CreateBody1Rel().SetTargets([body1.GetPath()])
     joint.CreateLocalPos0Attr().Set(Gf.Vec3f(*map(float, pos0)))
     joint.CreateLocalPos1Attr().Set(Gf.Vec3f(*map(float, pos1)))
+
+
+def _prismatic_joint(
+    stage: Usd.Stage,
+    path: str,
+    body0: Usd.Prim,
+    body1: Usd.Prim,
+    pos0: tuple[float, float, float],
+    pos1: tuple[float, float, float],
+    upper: float,
+) -> None:
+    """A drive-free prismatic constraint whose positive local Z extends cable."""
+    joint = UsdPhysics.PrismaticJoint.Define(stage, Sdf.Path(path))
+    joint.CreateBody0Rel().SetTargets([body0.GetPath()])
+    joint.CreateBody1Rel().SetTargets([body1.GetPath()])
+    joint.CreateLocalPos0Attr().Set(Gf.Vec3f(*map(float, pos0)))
+    joint.CreateLocalPos1Attr().Set(Gf.Vec3f(*map(float, pos1)))
+    joint.CreateAxisAttr().Set("Z")
+    joint.CreateLowerLimitAttr().Set(0.0)
+    joint.CreateUpperLimitAttr().Set(float(upper))
 
 
 def author_slung_rig(
@@ -163,5 +194,97 @@ def author_slung_rig(
         links[-1],
         payload,
         (0.0, 0.0, -half),
+        (0.0, 0.0, 0.0),
+    )
+
+
+def author_variable_slung_rig(
+    stage: Usd.Stage,
+    robot_prim_path: str,
+    cfg: VariableLengthPayloadCfg,
+    base_body_name: str = "body",
+) -> None:
+    """Compose the X650-style two-rod prismatic winch, hanging at reset.
+
+    Both rod frames have local +Z pointing downward. Consequently the prismatic
+    coordinate is extension-positive and a positive retracting winch force maps to
+    negative joint effort.
+    """
+    robot = stage.GetPrimAtPath(robot_prim_path)
+    if not robot or not robot.IsValid():
+        raise ValueError(f"no robot prim at {robot_prim_path}")
+    base = _find_body(robot, base_body_name)
+    hx, hy, hz = cfg.hook_offset
+    la, lb, ext = cfg.rod_a_length, cfg.rod_b_length, cfg.initial_extension
+    # 180 degrees about local X: local +Z is robot/world -Z (extension direction).
+    down = (0.0, 1.0, 0.0, 0.0)
+    rod_a = _rigid_xform(
+        stage,
+        f"{robot_prim_path}/rod_a",
+        (hx, hy, hz - 0.5 * la),
+        cfg.rod_a_mass,
+        cylinder_inertia_diag(cfg.rod_a_mass, la, cfg.cable_radius),
+        down,
+    )
+    rod_b = _rigid_xform(
+        stage,
+        f"{robot_prim_path}/rod_b",
+        (hx, hy, hz - la - ext - 0.5 * lb),
+        cfg.rod_b_mass,
+        cylinder_inertia_diag(cfg.rod_b_mass, lb, cfg.cable_radius),
+        down,
+    )
+    for name, length in (("rod_a", la), ("rod_b", lb)):
+        path = f"{robot_prim_path}/{name}/geom"
+        geom = UsdGeom.Cylinder.Define(stage, Sdf.Path(path))
+        geom.CreateHeightAttr(length)
+        geom.CreateRadiusAttr(cfg.cable_radius)
+        geom.CreateAxisAttr("Z")
+        r, half = cfg.cable_radius, 0.5 * length
+        geom.CreateExtentAttr(
+            [Gf.Vec3f(-r, -r, -half), Gf.Vec3f(r, r, half)]
+        )
+        collision = UsdPhysics.CollisionAPI.Apply(geom.GetPrim())
+        collision.CreateCollisionEnabledAttr().Set(False)
+
+    payload_path = f"{robot_prim_path}/payload"
+    s = cfg.payload_size
+    payload = _rigid_xform(
+        stage,
+        payload_path,
+        (hx, hy, hz - cfg.initial_length),
+        cfg.payload_mass,
+        box_inertia_diag(cfg.payload_mass, s, s, s),
+    )
+    cube = UsdGeom.Cube.Define(stage, Sdf.Path(payload_path + "/geom"))
+    cube.CreateSizeAttr(s)
+    e = 0.5 * s
+    cube.CreateExtentAttr([Gf.Vec3f(-e, -e, -e), Gf.Vec3f(e, e, e)])
+    collision = UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+    collision.CreateCollisionEnabledAttr().Set(True)
+
+    _spherical_joint(
+        stage,
+        f"{robot_prim_path}/joint_hook",
+        base,
+        rod_a,
+        (hx, hy, hz),
+        (0.0, 0.0, -0.5 * la),
+    )
+    _prismatic_joint(
+        stage,
+        f"{robot_prim_path}/joint_winch",
+        rod_a,
+        rod_b,
+        (0.0, 0.0, 0.5 * la),
+        (0.0, 0.0, -0.5 * lb),
+        cfg.max_extension,
+    )
+    _spherical_joint(
+        stage,
+        f"{robot_prim_path}/joint_payload",
+        rod_b,
+        payload,
+        (0.0, 0.0, 0.5 * lb),
         (0.0, 0.0, 0.0),
     )

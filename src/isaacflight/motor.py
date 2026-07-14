@@ -1,10 +1,12 @@
 """Motor: the pluggable per-rotor command->thrust model the airframe owns.
 
-One seam, two implementations, so the `Quadrotor` airframe is a single class:
+One seam, three implementations, so the `Quadrotor` airframe is a single class:
   - `InstantMotor` -- ideal: thrust tracks the command, no state, no reaction.
   - `LaggedMotor`  -- a real motor: first-order spin-up lag (asymmetric rise/fall time
     constants, as in isaaclab_contrib's Thruster) + the rotor angular acceleration that
     drives the OQCRL reaction torque `i_rotor * dW`.
+  - `IdentifiedLaggedMotor` -- the X650 bench-fit rotor-speed lag and quadratic
+    thrust curve, with no unvalidated acceleration-reaction term.
 
 `step` returns `(per-rotor thrust [N], yaw reaction [N*m] or None)`. The airframe
 sums the thrust into the wrench and folds the reaction into the yaw (with the geometry
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import math
 
 import torch
 
@@ -213,3 +216,129 @@ class LaggedMotor(Motor):
     def state(self) -> torch.Tensor:
         """The lagged motor state, normalized to [-1, 1] for the obs (real motor_w)."""
         return 2.0 * self._w - 1.0
+
+
+class IdentifiedLaggedMotor(Motor):
+    """Bench-identified rotor-speed lag followed by a quadratic propeller curve.
+
+    This is the batched torch equivalent of fsc_PegasusSimulator's PX4-tested
+    ``LaggedQuadraticThrustCurve`` for the X650.  The action is armed throttle in
+    ``[-1, 1]``; it maps linearly from the measured armed-idle rotor speed to the
+    measured full-throttle speed.  Actual rotor speed is persistent state and uses
+    the exact zero-order-hold discretization of
+    ``omega_dot=lambda*(omega_cmd-omega)``.  Thrust is always computed from actual
+    lagged speed, never from the command.
+
+    Unlike ``LaggedMotor``, this identified model returns no rotor-acceleration
+    reaction torque.  The validated Pegasus plant contains only the steady
+    propeller yaw torque, supplied by ``Quadrotor.kappa * thrust``.
+    """
+
+    def __init__(
+        self,
+        rotor_constant: float,
+        omega_idle: float,
+        omega_max: float,
+        rotor_lambda: float,
+        num_envs: int,
+        n_rotors: int,
+        device: torch.device | str,
+    ):
+        """Create the identified motor from SI-unit calibration constants."""
+        if rotor_constant <= 0.0:
+            raise ValueError("rotor_constant must be > 0")
+        if not 0.0 <= omega_idle < omega_max:
+            raise ValueError("need 0 <= omega_idle < omega_max")
+        if rotor_lambda <= 0.0:
+            raise ValueError("rotor_lambda must be > 0")
+        super().__init__(rotor_constant * omega_max**2, num_envs, device)
+        self._kf = float(rotor_constant)
+        self._omega_idle = float(omega_idle)
+        self._omega_max = float(omega_max)
+        self._lambda = float(rotor_lambda)
+        self._omega_reset = self._omega_idle + 0.5 * (
+            self._omega_max - self._omega_idle
+        )
+        self._omega = torch.full(
+            (num_envs, n_rotors), self._omega_reset, device=device
+        )
+        self._tau_scale = torch.ones(num_envs, 1, device=device)
+
+    def action_for_thrust(self, thrust: float) -> float:
+        """Return the steady normalized action producing ``thrust`` newtons."""
+        omega = math.sqrt(max(float(thrust), 0.0) / self._kf)
+        omega = min(max(omega, self._omega_idle), self._omega_max)
+        throttle = (omega - self._omega_idle) / (
+            self._omega_max - self._omega_idle
+        )
+        return 2.0 * throttle - 1.0
+
+    def set_reset_action(self, action: float) -> None:
+        """Set and apply the rotor-speed reset point from a normalized command."""
+        throttle = min(max(0.5 * (float(action) + 1.0), 0.0), 1.0)
+        self._omega_reset = self._omega_idle + throttle * (
+            self._omega_max - self._omega_idle
+        )
+        self.reset()
+
+    def step(
+        self, action: torch.Tensor, dt: float
+    ) -> tuple[torch.Tensor, None]:
+        """Advance measured rotor lag exactly and return per-rotor thrust."""
+        throttle = (0.5 * (action + 1.0)).clamp(0.0, 1.0)
+        target = self._omega_idle + throttle * (
+            self._omega_max - self._omega_idle
+        )
+        # tau_scale > 1 means a slower motor, hence lambda / tau_scale.
+        decay = torch.exp(-self._lambda * float(dt) / self._tau_scale)
+        self._omega = target + (self._omega - target) * decay
+        self._omega.clamp_(0.0, self._omega_max)
+        thrust = self._kf * self._omega.square()
+        if self._thrust_scale is not None:
+            thrust *= self._thrust_scale
+        return thrust, None
+
+    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+        """Reset selected rotors to armed mid-throttle speed."""
+        idx = slice(None) if env_ids is None else env_ids
+        self._omega[idx] = self._omega_reset
+
+    def randomize(
+        self,
+        env_ids: torch.Tensor | None,
+        cfg: MotorDRConfig,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        """Randomize thrust effectiveness and identified time constant per env."""
+        super().randomize(env_ids, cfg, generator)
+        if cfg.tau:
+            idx = slice(None) if env_ids is None else env_ids
+            rows = self._num_envs if env_ids is None else len(env_ids)
+            self._tau_scale[idx] = _uniform_band(
+                rows, cfg.tau, self._tau_scale.device, generator
+            )
+
+    @property
+    def intrinsics(self) -> torch.Tensor:
+        """Current per-env ``[thrust_scale, time_constant_scale]``."""
+        return torch.cat([self._thrust_scale, self._tau_scale], dim=-1)
+
+    @property
+    def state(self) -> torch.Tensor:
+        """Actual rotor speed normalized to the armed command interval."""
+        span = self._omega_max - self._omega_idle
+        return (2.0 * (self._omega - self._omega_idle) / span - 1.0).clamp(
+            -1.0, 1.0
+        )
+
+    @property
+    def rotor_speed(self) -> torch.Tensor:
+        """Actual lagged rotor angular speed in rad/s."""
+        return self._omega
+
+    def to(self, device: torch.device | str) -> IdentifiedLaggedMotor:
+        """Move rotor state and randomization scales to ``device``."""
+        super().to(device)
+        self._omega = self._omega.to(device)
+        self._tau_scale = self._tau_scale.to(device)
+        return self

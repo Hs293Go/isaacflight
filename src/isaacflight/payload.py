@@ -84,6 +84,91 @@ class PayloadCfg:
         return self.drag_cd * area
 
 
+@dataclass
+class VariableLengthPayloadCfg:
+    """Two-rod, prismatic-winch slung payload composed onto an airframe.
+
+    The rigid rod lengths sum to ``minimum_length`` and the prismatic coordinate
+    supplies the remaining extension, so total cable length is
+    ``minimum_length + joint_position``.
+    """
+
+    minimum_length: float = 0.6
+    initial_length: float = 1.0
+    maximum_length: float = 1.4
+    cable_radius: float = 0.01
+    rod_a_mass: float = 0.02
+    rod_b_mass: float = 0.02
+    payload_mass: float = 0.545
+    payload_size: float = 0.08
+    hook_offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    drag_cd: float = 1.05
+    drag_area: float | None = None
+    joint_damping: float = 0.0
+
+    def __post_init__(self):
+        """Validate geometry, masses, and the reset point."""
+        positive = {
+            "minimum_length": self.minimum_length,
+            "maximum_length": self.maximum_length,
+            "cable_radius": self.cable_radius,
+            "rod_a_mass": self.rod_a_mass,
+            "rod_b_mass": self.rod_b_mass,
+            "payload_mass": self.payload_mass,
+            "payload_size": self.payload_size,
+        }
+        for name, value in positive.items():
+            if value <= 0.0:
+                raise ValueError(
+                    f"VariableLengthPayloadCfg.{name} must be > 0, got {value}"
+                )
+        if not self.minimum_length <= self.initial_length <= self.maximum_length:
+            raise ValueError(
+                "VariableLengthPayloadCfg needs minimum_length <= initial_length "
+                "<= maximum_length"
+            )
+        if self.maximum_length <= self.minimum_length:
+            raise ValueError("maximum_length must exceed minimum_length")
+        if self.drag_cd < 0.0 or self.joint_damping < 0.0:
+            raise ValueError("drag_cd / joint_damping must be >= 0")
+
+    @property
+    def rod_a_length(self) -> float:
+        """Proximal rigid-rod length [m]."""
+        return 0.5 * self.minimum_length
+
+    @property
+    def rod_b_length(self) -> float:
+        """Distal rigid-rod length [m]."""
+        return 0.5 * self.minimum_length
+
+    @property
+    def initial_extension(self) -> float:
+        """Prismatic reset coordinate [m]."""
+        return self.initial_length - self.minimum_length
+
+    @property
+    def max_extension(self) -> float:
+        """Prismatic upper limit [m]."""
+        return self.maximum_length - self.minimum_length
+
+    @property
+    def cable_mass(self) -> float:
+        """Total mass of both rigid cable segments [kg]."""
+        return self.rod_a_mass + self.rod_b_mass
+
+    @property
+    def hanging_mass(self) -> float:
+        """Mass below the prismatic joint [kg], used by winch feed-forward."""
+        return self.rod_b_mass + self.payload_mass
+
+    @property
+    def cda(self) -> float:
+        """Payload drag-area product Cd*A [m^2]."""
+        area = self.drag_area if self.drag_area is not None else self.payload_size**2
+        return self.drag_cd * area
+
+
 def cylinder_inertia_diag(
     mass: float, length: float, radius: float
 ) -> tuple[float, float, float]:

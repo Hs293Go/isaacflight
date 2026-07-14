@@ -14,7 +14,7 @@ from isaacflight import (
     Quadrotor,
     conversions,
 )
-from isaacflight.motor import InstantMotor, LaggedMotor
+from isaacflight.motor import IdentifiedLaggedMotor, InstantMotor, LaggedMotor
 from isaacflight.state import State
 
 # A simple 4-rotor test airframe, decoupled from the real conf/airframe/*.yaml specs.
@@ -102,6 +102,43 @@ def test_quadrotor_classical_motor_lag_and_dw_reaction():
     q.reset()
     _, yaw2 = q.thrusts(torch.tensor([[1.0, -1.0, -1.0, 1.0]]).expand(2, 4), dt)
     assert yaw2.abs().min() > 1e-3
+
+
+def test_x650_identified_motor_matches_exact_lag_and_thrust_curve():
+    """The torch motor reproduces the PX4-tested Pegasus X650 update exactly."""
+    kf = 4.536223e-5
+    idle, maximum, lam = 81.8374, 817.5911, 10.51
+    motor = IdentifiedLaggedMotor(kf, idle, maximum, lam, 2, 4, "cpu")
+    initial = motor._omega.clone()
+    dt = 0.004  # the validated Pegasus/X650 physics period (250 Hz)
+    thrust, reaction = motor.step(torch.ones(2, 4), dt)
+    target = torch.full_like(initial, maximum)
+    expected_omega = target + (initial - target) * torch.exp(torch.tensor(-lam * dt))
+    assert torch.allclose(motor._omega, expected_omega, atol=1e-5)
+    assert torch.allclose(motor.rotor_speed, expected_omega, atol=1e-5)
+    assert torch.allclose(thrust, kf * expected_omega.square(), atol=1e-5)
+    assert reaction is None  # the validated plant has steady propeller yaw only
+    assert torch.allclose(motor.state, motor.state.clamp(-1.0, 1.0))
+    hover_action = motor.action_for_thrust(10.0)
+    motor.set_reset_action(hover_action)
+    reset_thrust, _ = motor.step(torch.full((2, 4), hover_action), dt)
+    assert torch.allclose(reset_thrust, torch.full((2, 4), 10.0), atol=1e-5)
+
+
+def test_x650_airframe_builds_the_identified_motor():
+    """The optional external X650 spec carries its measured motor constants."""
+    from isaacflight.airframe import build_quadrotor, load_airframe
+
+    af = load_airframe("x650")
+    quad = build_quadrotor(af, num_envs=2, device="cpu", mass=3.5)
+    assert isinstance(quad._motor, IdentifiedLaggedMotor)
+    assert abs(quad._motor._lambda - 10.51) < 1e-9
+    assert abs(quad._kappa - 8.366e-7 / 4.536223e-5) < 1e-12
+    # Measured from the live x650.usd articulation tensor ordering.
+    assert af.rotor_y == [-0.229907, 0.229907, 0.229907, -0.229907]
+    assert af.yaw_signs == [1.0, 1.0, -1.0, -1.0]
+    assert af.thrust_axis == [0.0, 0.0, 1.0]
+    assert torch.equal(quad.rotor_directions, torch.tensor(af.yaw_signs))
 
 
 def test_airframe_config_loads_and_builds():
