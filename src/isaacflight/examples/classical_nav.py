@@ -11,9 +11,9 @@ tightly the flown path hugs `r(t)`, as position-error RMS and max over the WHOLE
 (Mellinger & Kumar 2011; Lee et al. 2010). The knot is tied (closed loop), so the drone
 spawns MOVING at `r'(0)`; the circuit peaks ~28 deg, flown with the PD tilt limit OFF.
 The compass is always fused for SITL/PX4 parity -- mag-less, the ESKF yaw drifts in
-near-hover and this fixed-yaw path diverges. `--no-estimator` bypasses the ESKF to close
-the loop on the TRUE state -- the control ceiling (best achievable tracking with perfect
-feedback).
+near-hover and this velocity-aligned path diverges. `--no-estimator` bypasses the ESKF
+to close the loop on the TRUE state -- the control ceiling (best achievable tracking
+with perfect feedback).
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
         python -m isaacflight.examples.classical_nav --headless
@@ -143,8 +143,8 @@ class Estimator:
         )
         # Compass (always fused, for SITL/PX4 parity): reuse the SITL thread's WMM
         # (geo_mag) for the world-ENU field -> heading (yaw) fusion. Without it the
-        # ESKF's yaw is unobservable in near-hover and this fixed-yaw path diverges once
-        # yaw runs away.
+        # ESKF's yaw is unobservable in near-hover and this velocity-aligned path
+        # diverges once yaw runs away.
         bn, be, bd = field_ned_gauss(_HOME_LAT, _HOME_LON)
         mag_noise = MagnetometerNoiseConfig()
         self._mag = Magnetometer(
@@ -287,7 +287,7 @@ try:
     # classical_sweep optimum on the SADDLE circuit's tracking RMS (the min-snap hug):
     # the velocity/accel/body-rate feed-forward (set per step) does the bulk on the
     # aggressive 3D circuit -- the flatness body-rate term (ff on the attitude loop) is
-    # what drops it to ~1.8 cm RMS on ground truth (~5 cm on the ESKF estimate, where
+    # what drops it to ~2.4 cm RMS on ground truth (~3 cm on the ESKF estimate, where
     # the filter's noise floor then dominates); kp/kv tighten the residual.
     pid_cfg = PIDControllerCfg(
         kp=(3.15, 3.15, 7.89),

@@ -31,6 +31,41 @@ class References(NamedTuple):
     yaw: np.ndarray
 
 
+def _condition_velocity_yaw(
+    vel: np.ndarray, dt: float, min_speed: float = 0.5, max_rate: float = 4.0
+) -> np.ndarray:
+    """Velocity-heading yaw made safe for trajectories with near-vertical segments.
+
+    `atan2(vy, vx)` is singular where horizontal speed vanishes (a Split-S apex flown
+    near-vertical): the heading flips ~180 deg in one step and kicks the attitude loop.
+    This holds the last valid heading through low-horizontal-speed segments and then
+    slew-rate-limits the result (wrap-aware), so neither the setpoint nor its rate can
+    spike. Planar trajectories (|v_xy| always > min_speed, gentle yaw) pass unchanged.
+
+    Args:
+        vel: (T, 3) ENU velocity samples.
+        dt: sample period [s].
+        min_speed: horizontal speed [m/s] below which the heading is ill-defined and
+            held (nose direction is undefined flying straight down).
+        max_rate: max yaw slew rate [rad/s] -- keep <= the attitude-loop bandwidth.
+
+    Returns:
+        (T,) continuous (unwrapped) yaw [rad].
+    """
+    speed = np.hypot(vel[:, 0], vel[:, 1])
+    held = np.arctan2(vel[:, 1], vel[:, 0])
+    for k in range(1, held.shape[0]):  # hold through near-vertical (ill-defined) spans
+        if speed[k] < min_speed:
+            held[k] = held[k - 1]
+    out = np.empty_like(held)  # wrap-aware slew limiter: bounded setpoint AND rate
+    out[0] = held[0]
+    cap = max_rate * dt
+    for k in range(1, held.shape[0]):
+        step = (held[k] - out[k - 1] + np.pi) % (2 * np.pi) - np.pi  # wrap to [-pi, pi)
+        out[k] = out[k - 1] + np.clip(step, -cap, cap)
+    return out
+
+
 def circle(
     dt: float,
     radius: float = 1.5,
@@ -176,9 +211,17 @@ def saddle(
     )
     ts = np.arange(0.0, times[-1] + dt / 2, dt)
     pva = ms.compute_trajectory_derivatives(polys, ts, 3)  # (3, T, 3): pos, vel, acc
-    # Pass vehicle_mass = 1.0 kg, such that the thrust reference (discarded for now) is
-    # thrust-per-unit-mass (N/kg), and we extract the useful body rates (rad/s) from the
-    # quadrotor reference.
-    quad_refs = ms.compute_quadrotor_trajectory(polys, ts, 1.0, yaw="velocity")
-    yaw = np.arctan2(pva[1][..., 1], pva[1][..., 0])  # velocity heading (nose-forward)
+    # Velocity-aligned yaw is SINGULAR where horizontal speed vanishes -- the saddle
+    # flies near-vertical at Split-S apexes (|v_xy| -> 0.01 m/s), where atan2(vy, vx)
+    # flips ~134 deg in a step and kicks the attitude loop (horizontal RMS 2 -> 14 cm).
+    # Condition the heading (hold through the singular spans + slew-limit), then let
+    # minsnap build attitude AND body rates consistent with it -- passing yaw_rate too,
+    # which yaw="velocity" leaves at 0 (else the yaw-axis feed-forward is blind).
+    yaw = _condition_velocity_yaw(pva[1], dt)
+    yaw_rate = np.gradient(yaw, dt)
+    # vehicle_mass = 1.0 kg -> the (discarded) thrust reference is per-unit-mass; keep
+    # body rates (rad/s), now consistent with the conditioned yaw.
+    quad_refs = ms.compute_quadrotor_trajectory(
+        polys, ts, 1.0, yaw=yaw, yaw_rate=yaw_rate
+    )
     return References(ts, pva[0], pva[1], pva[2], np.array(quad_refs.body_rates), yaw)
