@@ -80,6 +80,7 @@ from isaacflight import (  # noqa: E402
     Imu,
     ImuMeasurement,
     ImuNoiseConfig,
+    InertialProperties,
     LocalPosition,
     LocalPositionNoiseConfig,
     Magnetometer,
@@ -92,6 +93,10 @@ from isaacflight import (  # noqa: E402
     so3,
 )
 from isaacflight.assets import asset_path  # noqa: E402
+from isaacflight.classical_gnc.pid_controller import (  # noqa: E402
+    PIDController,
+    PIDControllerCfg,
+)
 from isaacflight.classical_gnc.trajectory import circle, figure_8, saddle  # noqa: E402
 from isaacflight.examples._scene import add_ground_and_lighting  # noqa: E402
 from isaacflight.lab.slung import author_slung_rig  # noqa: E402
@@ -279,25 +284,30 @@ try:
     # attitude gains; the bare craft keeps the sweep's.
     kr = (120.0, 120.0, 40.0) if rig is not None else (40.0, 40.0, 20.0)
     kw = (16.0, 16.0, 8.0) if rig is not None else (8.0, 8.0, 4.0)
-    ctl = ClassicalControllerBackend(
-        rotor_x=rotor_x,
-        rotor_y=rotor_y,
-        mass=mass,
-        dt=_DT,
-        inertia=inertia,
-        position=spawn,
-        # classical_sweep optimum on the SADDLE circuit's tracking RMS (the min-snap
-        # hug): the velocity/accel/body-rate feed-forward (set per step) does the bulk
-        # on the aggressive 3D circuit -- the flatness body-rate term (ff on the
-        # attitude loop) is what drops it to ~1.8 cm RMS on ground truth (~5 cm on the
-        # ESKF estimate, where the filter's noise floor then dominates); kp/kv tighten
-        # the residual.
+    # classical_sweep optimum on the SADDLE circuit's tracking RMS (the min-snap hug):
+    # the velocity/accel/body-rate feed-forward (set per step) does the bulk on the
+    # aggressive 3D circuit -- the flatness body-rate term (ff on the attitude loop) is
+    # what drops it to ~1.8 cm RMS on ground truth (~5 cm on the ESKF estimate, where
+    # the filter's noise floor then dominates); kp/kv tighten the residual.
+    pid_cfg = PIDControllerCfg(
         kp=(3.15, 3.15, 7.89),
         kv=(5.90, 5.90, 11.80),
         ki=(0.1, 0.1, 0.1),
         kr=kr,
         kw=kw,
         tilt_limit=False,  # the saddle's feed-forward needs up to ~28 deg tilt
+        dt=_DT,
+    )
+    ctrl = PIDController(pid_cfg)
+    inertial_props = InertialProperties(
+        mass=torch.as_tensor(mass, device=args.device), inertia=inertia
+    )
+    ctl = ClassicalControllerBackend(
+        rotor_x=rotor_x,
+        rotor_y=rotor_y,
+        inertial=inertial_props,
+        ctrl=ctrl,
+        position=spawn,
     ).to(args.device)
     veh = ArticulationVehicle(
         robot,

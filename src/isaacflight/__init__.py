@@ -16,6 +16,11 @@ from isaacflight import conversions, so3
 from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
 from isaacflight.classical_gnc.control import ClassicalControllerBackend
+from isaacflight.classical_gnc.controller import (
+    InertialProperties,
+    QuadrotorController,
+    QuadrotorControlSetpoint,
+)
 from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
 from isaacflight.payload import PayloadCfg
@@ -54,6 +59,7 @@ __all__ = [
     "Imu",
     "ImuMeasurement",
     "ImuNoiseConfig",
+    "InertialProperties",
     "InstantMotor",
     "LaggedMotor",
     "LocalPosition",
@@ -67,6 +73,8 @@ __all__ = [
     "MotorDRConfig",
     "PayloadCfg",
     "Quadrotor",
+    "QuadrotorControlSetpoint",
+    "QuadrotorController",
     "Runner",
     "Sensor",
     "State",
