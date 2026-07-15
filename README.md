@@ -309,7 +309,7 @@ uv run --group isaaclab --group sitl isaacflight-sitl-launch --agent --px4_termi
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | define an RL problem          | `Task` — implement `observation` / `reward` / `done` / `reset` + `OBS_DIM`                                           |
 | train it at 4096 envs         | `LabVectorizedEnvCfg.task_factory` → `LabVectorizedEnv` (a `DirectRLEnv`)                                            |
-| fly classically               | `PDController.set_reference(...)` closing the loop on `Eskf.state()` — both batched                                  |
+| fly classically               | `ClassicalControllerBackend.set_reference(...)` closing the loop on `Eskf.state()` — both batched                    |
 | pick / randomize a craft      | `load_airframe("sourceone_racer" \| "iris")` (vendored USDs), `MotorDRConfig`, `BodyDrag`                            |
 | hang a slung load / blow wind | `PayloadCfg` / `WindCfg` on `LabVectorizedEnvCfg` — composed at spawn; `State.payload_*` + `tension()` read the load |
 | read the state anywhere       | `State` — ENU-FLU tensors with NED-FRD accessors at the autopilot boundary                                           |

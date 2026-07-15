@@ -1,18 +1,19 @@
 """PD trajectory tracking on ESTIMATED state (an ESKF) -- or ground truth.
 
-A `PDController` flies one free-flyer along a MINIMUM-SNAP trajectory, closing the loop
-over ESTIMATED state: each step synthesizes an `Imu`, a noisy `LocalPosition`, and a
-`Magnetometer` from the true `State`, feeds a basic `Eskf` (IMU predict + GPS + compass
-correct), and the controller flies on `eskf.state()`. The reference `r(t)` -- position
-AND velocity/acceleration/body-rate feed-forward -- is a smooth min-snap spline through
-SADDLE circuit (two Split-S loops on a figure-8), built inline by `minsnap` at startup.
-The score is the standard min-snap TRACKING error -- how tightly the flown path hugs
-`r(t)`, as position-error RMS and max over the WHOLE lap (Mellinger & Kumar 2011; Lee et
-al. 2010). The knot is tied (closed loop), so the drone spawns MOVING at `r'(0)`; the
-circuit peaks ~28 deg, flown with the PD tilt limit OFF. The compass is always fused for
-SITL/PX4 parity -- mag-less, the ESKF yaw drifts in near-hover and this fixed-yaw path
-diverges. `--no-estimator` bypasses the ESKF to close the loop on the TRUE state --
-the control ceiling (best achievable tracking with perfect feedback).
+A `ClassicalControllerBackend` flies one free-flyer along a MINIMUM-SNAP trajectory,
+closing the loop over ESTIMATED state: each step synthesizes an `Imu`, a noisy
+`LocalPosition`, and a `Magnetometer` from the true `State`, feeds a basic `Eskf` (IMU
+predict + GPS + compass correct), and the controller flies on `eskf.state()`. The
+reference `r(t)` -- position AND velocity/acceleration/body-rate feed-forward -- is a
+smooth min-snap spline through SADDLE circuit (two Split-S loops on a figure-8), built
+inline by `minsnap` at startup. The score is the standard min-snap TRACKING error -- how
+tightly the flown path hugs `r(t)`, as position-error RMS and max over the WHOLE lap
+(Mellinger & Kumar 2011; Lee et al. 2010). The knot is tied (closed loop), so the drone
+spawns MOVING at `r'(0)`; the circuit peaks ~28 deg, flown with the PD tilt limit OFF.
+The compass is always fused for SITL/PX4 parity -- mag-less, the ESKF yaw drifts in
+near-hover and this fixed-yaw path diverges. `--no-estimator` bypasses the ESKF to close
+the loop on the TRUE state -- the control ceiling (best achievable tracking with perfect
+feedback).
 
     env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES uv run --group isaaclab \
         python -m isaacflight.examples.classical_nav --headless
@@ -73,6 +74,7 @@ import omni.usd  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import (  # noqa: E402
+    ClassicalControllerBackend,
     Eskf,
     EskfConfig,
     Imu,
@@ -83,7 +85,6 @@ from isaacflight import (  # noqa: E402
     Magnetometer,
     MagnetometerNoiseConfig,
     PayloadCfg,
-    PDController,
     State,
     WindCfg,
     WindField,
@@ -278,7 +279,7 @@ try:
     # attitude gains; the bare craft keeps the sweep's.
     kr = (120.0, 120.0, 40.0) if rig is not None else (40.0, 40.0, 20.0)
     kw = (16.0, 16.0, 8.0) if rig is not None else (8.0, 8.0, 4.0)
-    ctl = PDController(
+    ctl = ClassicalControllerBackend(
         rotor_x=rotor_x,
         rotor_y=rotor_y,
         mass=mass,

@@ -1,4 +1,4 @@
-"""PDController unit suite: pins the inertia-aware design CLAUDE.md says not to regress.
+"""classical controller suite: pins the inertia-aware design CLAUDE.md must not regress.
 
 Everything here is closed-form: hover equilibrium, torque linear in inertia (gains are
 frequencies, not raw torques), integrator band/clamp/reset, tilt-cap saturation,
@@ -11,7 +11,7 @@ import math
 import pytest
 import torch
 
-from isaacflight import PDController, State
+from isaacflight import ClassicalControllerBackend, State
 
 _RX = (-0.1008, 0.1008, -0.1008, 0.1008)
 _RY = (-0.0766, -0.0766, 0.0766, 0.0766)
@@ -22,7 +22,7 @@ _G = 9.81
 _HOVER = (0.0, 0.0, 1.5)
 
 
-def _controller(**kw) -> PDController:
+def _controller(**kw) -> ClassicalControllerBackend:
     defaults = {
         "rotor_x": _RX,
         "rotor_y": _RY,
@@ -32,7 +32,7 @@ def _controller(**kw) -> PDController:
         "position": _HOVER,
     }
     defaults.update(kw)
-    return PDController(**defaults)
+    return ClassicalControllerBackend(**defaults)
 
 
 def _state(
@@ -47,7 +47,7 @@ def _state(
     )
 
 
-def _act(ctl: PDController, state: State):
+def _act(ctl: ClassicalControllerBackend, state: State):
     ctl.update_state(state)
     return ctl.actuation()
 
@@ -103,18 +103,18 @@ def test_integrator_clamps_and_zeroes_outside_band():
     near = _state(pos=(0.0, 0.0, 1.4))  # 0.1 m low: inside the band
     for _ in range(100):  # 100 steps * 0.1 m * 0.01 s = 0.1 m.s >> the 0.05 clamp
         _act(ctl, near)
-    assert torch.allclose(ctl._i[:, 2], torch.full((2,), 0.05), atol=1e-6)
+    assert torch.allclose(ctl._pid._i[:, 2], torch.full((2,), 0.05), atol=1e-6)
     _act(ctl, _state(pos=(5.0, 0.0, 1.5)))  # far from the setpoint: band zeroes it
-    assert torch.allclose(ctl._i, torch.zeros(2, 3), atol=1e-9)
+    assert torch.allclose(ctl._pid._i, torch.zeros(2, 3), atol=1e-9)
 
 
 def test_reset_clears_only_the_given_envs():
     ctl = _controller()
     for _ in range(10):
         _act(ctl, _state(pos=(0.0, 0.0, 1.4)))
-    assert ctl._i[:, 2].min() > 0.0
+    assert ctl._pid._i[:, 2].min() > 0.0
     ctl.reset(torch.tensor([0]))
-    assert ctl._i[0].abs().max() < 1e-12 and ctl._i[1, 2] > 0.0
+    assert ctl._pid._i[0].abs().max() < 1e-12 and ctl._pid._i[1, 2] > 0.0
 
 
 def test_tilt_cap_saturates_large_position_errors():
@@ -143,7 +143,7 @@ def test_yaw_setpoint_commands_signed_yaw_couple():
 def test_per_env_gain_batch_broadcasts():
     """(num_envs, 3) gains sweep per-env: doubling kp_z doubles the correction."""
     ctl = _controller(ki=(0.0, 0.0, 0.0))  # pure P so the correction is exactly kp*e
-    ctl.kp = torch.tensor([[6.0, 6.0, 8.0], [6.0, 6.0, 16.0]])
+    ctl._pid.kp = torch.tensor([[6.0, 6.0, 8.0], [6.0, 6.0, 16.0]])
     act = _act(ctl, _state(pos=(0.0, 0.0, 1.4)))  # pure vertical error: no tilt
     hover = _MASS * _G / 4
     dev = act.rotor_thrust.sum(dim=-1) - 4 * hover  # collective above hover

@@ -21,7 +21,7 @@ MWE, where "train fast in numpy, validate on GPU" earns its keep.
 | Sensor                 | `sensors`              | physics-rate (IMU/GPS/baro/mag) + render-rate (camera/lidar), update-at-rate, batch-capable                   |
 | Backend                | `backends`             | a **control source** — SITL · RL · manual — state+sensors → `Actuation`                                       |
 | Actuation              | `actuation`            | **rotors AND joints** (generalizes Pegasus's rotor-only `input_reference()`)                                  |
-| Airframe               | `quadrotor`, `motor`   | rotor command → per-rotor thrust via the pluggable `Motor` (+ yaw couple, optional `BodyDrag`); allocation lives in `PDController` |
+| Airframe               | `quadrotor`, `motor`   | rotor command → per-rotor thrust via the pluggable `Motor` (+ yaw couple, optional `BodyDrag`); allocation lives in `ClassicalControllerBackend` |
 | Task                   | `task`, `tasks`        | obs / reward / termination / reset; one vehicle hosts many tasks (`HoverTask` is the reference)               |
 | Runner                 | `runners`              | drives the loop — **the two-runner split** below                                                              |
 

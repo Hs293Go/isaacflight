@@ -9,8 +9,8 @@ link (PhysX forms r x F roll/pitch) and the couple on the body -- force-at-links
 The airframe owns its geometry directly and is NOT a mixer: the rotor positions
 are realized by the USD rotor links, and `thrusts` needs only yaw-signs + kappa.
 Control allocation (a desired wrench -> per-rotor commands) lives in the wrench-based
-controller (`PDController`), built from this geometry. Mass / inertia are the
-Articulation's; `hover_thrust` / `thrust_to_weight` derive hover + TWR from a mass.
+controller (`ClassicalControllerBackend`), built from this geometry. Mass / inertia are
+the Articulation's; `hover_thrust` / `thrust_to_weight` derive hover + TWR from a mass.
 """
 
 from __future__ import annotations
@@ -52,6 +52,24 @@ class BodyDrag:
         return self
 
 
+def mixer_allocation(
+    rotor_x: torch.Tensor | tuple[float, ...],
+    rotor_y: torch.Tensor | tuple[float, ...],
+) -> torch.Tensor:
+    """Rotor geometry -> control allocation (the pinv of the force-at-links mixer).
+
+    Builds the mixer `[1, ry, -rx]` (each rotor's +z force gives collective + r x F
+    roll/pitch) and returns its pseudo-inverse: the (n_rotors, 3) map
+    `[Fz, tau_x, tau_y] -> per-rotor thrust`. The ONE builder shared by the airframe
+    (`Quadrotor.allocation`) and the wrench controller, so the geometry lives in a
+    single place. Yaw is a separate body couple, so no kappa enters here.
+    """
+    rx = torch.as_tensor(rotor_x, dtype=torch.float32)
+    ry = torch.as_tensor(rotor_y, dtype=torch.float32)
+    mix3 = torch.stack([torch.ones_like(rx), ry, -rx])  # (3, n_rotors)
+    return torch.linalg.pinv(mix3)  # (n_rotors, 3)
+
+
 class Quadrotor:
     """Multirotor airframe: rotor geometry + a pluggable `Motor` (force-at-links)."""
 
@@ -79,6 +97,10 @@ class Quadrotor:
         """
         self._rx = torch.as_tensor(rotor_x, dtype=torch.float32)
         self._ry = torch.as_tensor(rotor_y, dtype=torch.float32)
+
+        # Geometry-derived control allocation (wrench -> per-rotor), built once from
+        # the SAME `mixer_allocation` the wrench controller uses -- no duplicate mixer.
+        self._alloc = mixer_allocation(self._rx, self._ry)  # (n_rotors, 3)
         self._yaw = torch.as_tensor(yaw_signs, dtype=torch.float32)
         self._kappa = float(kappa)
         self._motor = motor
@@ -137,11 +159,21 @@ class Quadrotor:
         """The (rotor_x, rotor_y) positions [m] -- the canonical rotor order."""
         return self._rx, self._ry
 
+    @property
+    def allocation(self) -> torch.Tensor:
+        """(n_rotors, 3) control allocation `[Fz, tau_x, tau_y] -> per-rotor thrust`."""
+        return self._alloc
+
+    def allocate(self, wrench: torch.Tensor) -> torch.Tensor:
+        """Map a `[Fz, tau_x, tau_y]` wrench (..., 3) to per-rotor thrust (..., n)."""
+        return wrench @ self._alloc.mT
+
     def to(self, device: torch.device | str) -> Quadrotor:
         """Move the geometry and the motor state to `device`; returns self."""
         self._rx = self._rx.to(device)
         self._ry = self._ry.to(device)
         self._yaw = self._yaw.to(device)
+        self._alloc = self._alloc.to(device)
         self._motor.to(device)
         if self._drag is not None:
             self._drag.to(device)

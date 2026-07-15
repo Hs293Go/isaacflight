@@ -1,4 +1,4 @@
-"""Micro-benchmarks for the isaacflight kernel (so3 / PDController / ESKF / airframe).
+"""Micro-benchmarks for the isaacflight kernel (so3 / PID / ESKF / airframe).
 
 Torch-only -- no sim boot. Prints markdown tables (median iterations/sec and batch
 elements/sec) per op, batch size, and device; the published numbers live in
@@ -17,7 +17,7 @@ import time
 import torch
 
 from isaacflight import so3
-from isaacflight.classical_gnc.control import PDController
+from isaacflight.classical_gnc.control import ClassicalControllerBackend
 from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
 from isaacflight.motor import InstantMotor
 from isaacflight.quadrotor import Quadrotor
@@ -82,9 +82,9 @@ def _cases(n: int, device: str, gen: torch.Generator):
     q2 = _rand_unit_quat(n, device, gen)
     rpy = ((torch.rand(n, 3, generator=gen) * 2 - 1) * 1.2).to(device)
 
-    pd = PDController(ROTOR_X, ROTOR_Y, MASS, DT, INERTIA, position=(0.0, 0.0, 1.5)).to(
-        device
-    )
+    pd = ClassicalControllerBackend(
+        ROTOR_X, ROTOR_Y, MASS, DT, INERTIA, position=(0.0, 0.0, 1.5)
+    ).to(device)
     state = _make_state(n, device, gen)
     pd.update_state(state)  # size the integrator once
 
@@ -115,7 +115,7 @@ def _cases(n: int, device: str, gen: torch.Generator):
         ("so3.quat_to_matrix", lambda: so3.quat_to_matrix(q)),
         ("so3.quat_multiply", lambda: so3.quat_multiply(q, q2)),
         ("so3 euler->quat->euler", lambda: so3.quat_to_euler(so3.euler_to_quat(rpy))),
-        ("PDController state->wrench", pd_step),
+        ("ClassicalControllerBackend state->wrench", pd_step),
         ("Quadrotor.thrusts cmd->force", lambda: quad.thrusts(action, DT)),
         ("ESKF predict+update", eskf_cycle),
     ]

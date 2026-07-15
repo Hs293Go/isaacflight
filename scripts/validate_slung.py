@@ -11,8 +11,9 @@ shipped plant), one boot:
    (solver energy sanity at dt = 0.01). Cable-mass distribution + 10-deg large-angle
    corrections are sub-1%, inside the 5% gate.
 2. HOVER TENSION -- free hang under exact hover thrust: tether tension = m_p * g.
-3. PD HOVER THRUST -- the stock PDController holding the composed craft commands a
-   mean total thrust of (m_drone + m_cable + m_payload) * g (mass-split end to end).
+3. PD HOVER THRUST -- the stock ClassicalControllerBackend holding the composed craft
+   commands a mean total thrust of (m_drone + m_cable + m_payload) * g (mass-split end
+   to end).
 4. WIND-OFF PARITY -- an all-zeros WindCfg and wind=None produce the SAME kicked
    trajectory (the wind path injects nothing when disabled).
 
@@ -40,7 +41,7 @@ import math  # noqa: E402
 import torch  # noqa: E402
 
 from isaacflight import Actuation, PayloadCfg, WindCfg  # noqa: E402
-from isaacflight.classical_gnc.control import PDController  # noqa: E402
+from isaacflight.classical_gnc.control import ClassicalControllerBackend  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
 _G = 9.81
@@ -52,7 +53,11 @@ _SPAWN = (0.0, 0.0, 2.0)
 class _ValidateEnv(LabVectorizedEnv):
     """Task-less env: constant-thrust or PD control, with an optional pinned root."""
 
-    def arm(self, thrust: torch.Tensor | None = None, pd: PDController | None = None):
+    def arm(
+        self,
+        thrust: torch.Tensor | None = None,
+        pd: ClassicalControllerBackend | None = None,
+    ):
         """Drive with a fixed per-rotor thrust [N] or the PD controller."""
         self._thrust, self._pd, self._act = thrust, pd, None
 
@@ -170,7 +175,7 @@ try:
     inertia = torch.diagonal(
         env._robot.root_physx_view.get_inertias()[0, bid].reshape(3, 3)
     ).to(dev)
-    pd = PDController(
+    pd = ClassicalControllerBackend(
         rotor_x=rotor_x,
         rotor_y=rotor_y,
         mass=env.total_mass,

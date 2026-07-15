@@ -1,8 +1,17 @@
-"""PDController: a non-RL cascaded geometric controller, as a kernel `Backend`.
+"""Geometric position/attitude control: a pure `PIDController` + a `Backend` adapter.
 
-A torch-native, batch-native geometric `PDController` (Lee et al. SE(3) control),
-built on the `so3` library. Each step it reads the `State` and emits
-an `Actuation`:
+Two pieces, split along the framework boundary:
+
+  - `PIDController` -- the MATH. A torch-native, batch-native two-loop geometric
+    controller (Lee et al. SE(3)) built on `so3`. `compute(state, setpoint, inertial,
+    allocation)` is a pure function of its inputs (plus the position-error integral it
+    carries): the airframe FACTS arrive as arguments -- `InertialProperties`
+    (mass/inertia, live from the articulation) and the geometry's `allocation` (the
+    `[Fz, tau_x, tau_y] -> per-rotor` map) -- so one controller is airframe-agnostic.
+  - `ClassicalControllerBackend` -- the `Backend` ADAPTER. Holds the tracking setpoint
+    and the airframe facts, keeps the setpoint API (`set_reference`/`nudge_*`) and the
+    Backend lifecycle (`update_state`/`actuation`/`reset`), and delegates the math to a
+    `PIDController`.
 
     Loop 1 (position/velocity + integral)  ->  desired thrust [N] + desired attitude
     Loop 2 (SO(3) attitude error)  ->  desired body angular accel -> torque via inertia
@@ -21,6 +30,7 @@ batch-native so one controller can hold N vehicles.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import math
 from typing import TYPE_CHECKING, Any
 
@@ -29,13 +39,188 @@ import torch
 from isaacflight import so3
 from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
+from isaacflight.quadrotor import mixer_allocation
 
 if TYPE_CHECKING:
     from isaacflight.state import State
 
 
-class PDController(Backend):
-    """Two-loop geometric position/attitude controller; emits a batched `Actuation`."""
+@dataclass
+class PIDControllerCfg:
+    """Control POLICY for the geometric PID controller (gains + loop constants).
+
+    The tunables and the world/actuation constants the loops need -- NOT airframe
+    facts. Mass, inertia, and the rotor allocation are the craft's (live from the
+    articulation / its geometry) and arrive at `PIDController.compute` as
+    `InertialProperties` + `allocation`, never baked in here.
+    """
+
+    kp: tuple[float, float, float] = (6.0, 6.0, 8.0)  # position-error gains, ENU
+    kv: tuple[float, float, float] = (4.0, 4.0, 8.0)  # velocity-error gains, ENU
+    ki: tuple[float, float, float] = (0.8, 0.8, 1.0)  # integral gains, ENU
+    kr: tuple[float, float, float] = (120.0, 120.0, 40.0)  # attitude gains [1/s^2]
+    kw: tuple[float, float, float] = (16.0, 16.0, 8.0)  # body-rate gains [1/s]
+    i_limit: float = 1.0  # symmetric per-axis integrator clamp [m.s] (anti-windup)
+    i_band: float = 0.3  # integrate the position error only within this radius [m]
+    dt: float = 0.01  # control period [s] (physics step), integrates the position error
+    gravity: float = 9.81  # gravitational acceleration [m/s^2]
+    tilt_max: float = 0.52  # max commanded tilt [rad] (~30 deg) when the cap is on
+    tilt_limit: bool = True  # cap the horizontal force so tilt stays <= tilt_max
+
+
+@dataclass
+class InertialProperties:
+    """Live, batch-aware rigid-body properties read from the articulation.
+
+    Mass / inertia are the Articulation's (read live from the USD), never baked into
+    the airframe spec -- so a slung-payload delta or a per-env inertia
+    domain-randomization just changes these tensors. Batch shapes: `mass` () or (N,);
+    `inertia` (3,) or (N, 3), principal [Ixx, Iyy, Izz] kg.m^2.
+    """
+
+    mass: torch.Tensor
+    inertia: torch.Tensor
+
+    def to(self, device: torch.device | str) -> InertialProperties:
+        """Move mass / inertia to `device`; returns self."""
+        self.mass = self.mass.to(device)
+        self.inertia = self.inertia.to(device)
+        return self
+
+
+@dataclass
+class QuadrotorControlSetpoint:
+    """Tracking reference: position + feed-forward (vel / acc / body-rate) + yaw.
+
+    Each vector is (3,) shared or (num_envs, 3) per-env; an unset feed-forward defaults
+    to zero (hold semantics). `yaw` is the ENU heading setpoint [rad].
+    """
+
+    position: torch.Tensor
+    velocity: torch.Tensor = field(default_factory=lambda: torch.zeros(3))
+    acceleration: torch.Tensor = field(default_factory=lambda: torch.zeros(3))
+    body_rate: torch.Tensor = field(default_factory=lambda: torch.zeros(3))
+    yaw: float = 0.0
+
+
+class PIDController:
+    """Pure two-loop geometric position/attitude controller; no Backend, no I/O."""
+
+    def __init__(self, cfg: PIDControllerCfg | None = None):
+        """Build from a `PIDControllerCfg`; the integrator is sized lazily."""
+        cfg = PIDControllerCfg() if cfg is None else cfg
+        # Gains: (3,) shared across the batch, or (N, 3) per-env (a gain sweep). The
+        # loop math (`self.kp * e_pos` etc.) broadcasts against the (N, 3) errors.
+        self.kp = torch.as_tensor(cfg.kp, dtype=torch.float32)
+        self.kv = torch.as_tensor(cfg.kv, dtype=torch.float32)
+        self.ki = torch.as_tensor(cfg.ki, dtype=torch.float32)
+        self.kr = torch.as_tensor(cfg.kr, dtype=torch.float32)
+        self.kw = torch.as_tensor(cfg.kw, dtype=torch.float32)
+        self.i_limit = float(cfg.i_limit)
+        self.i_band = float(cfg.i_band)
+        self.dt = float(cfg.dt)
+        self.gravity = float(cfg.gravity)
+        self._tilt_max = float(cfg.tilt_max)
+        self._tilt_limit = bool(cfg.tilt_limit)
+        self._i: torch.Tensor | None = None  # position-error integral, lazily sized
+
+    def to(self, device: torch.device | str) -> PIDController:
+        """Move the gains (and the integrator, if built) to `device`; returns self."""
+        for name in ("kp", "kv", "ki", "kr", "kw"):
+            setattr(self, name, getattr(self, name).to(device))
+        if self._i is not None:
+            self._i = self._i.to(device)
+        return self
+
+    def reset(self, env_ids: Any = None) -> None:
+        """Clear the position-error integrator for the given envs (all if None)."""
+        if self._i is None:
+            return
+        if env_ids is None:
+            self._i.zero_()
+        else:
+            self._i[env_ids] = 0.0
+
+    def compute(
+        self,
+        state: State,
+        setpoint: QuadrotorControlSetpoint,
+        inertial: InertialProperties,
+        allocation: torch.Tensor,
+    ) -> Actuation:
+        """Run one geometric control step; return the per-rotor-thrust `Actuation`.
+
+        Args:
+            state: current batched `State` (ENU world pos/vel, FLU attitude/body-rate).
+            setpoint: the tracking reference + feed-forward terms.
+            inertial: live mass / inertia (batch-aware); the gravity feed-forward and
+                the angular-accel -> torque map.
+            allocation: (n_rotors, 3) [Fz, tau_x, tau_y] -> per-rotor thrust map -- the
+                pseudo-inverse of the airframe mixer (`Quadrotor.allocation`).
+        """
+        s = state
+        sp = setpoint
+        dev = s.position.device
+        # Lazily size the integrator to (num_envs, 3) on first use / a batch change.
+        if self._i is None or self._i.shape[0] != s.position.shape[0]:
+            self._i = torch.zeros_like(s.position)
+        rot = so3.quat_to_matrix(s.attitude)  # body (FLU) -> world (ENU); cols = axes
+
+        # ---- Loop 1: position/velocity (+ integral) -> thrust + desired attitude ----
+        e_pos = sp.position - s.position
+        e_vel = sp.velocity - s.linear_velocity  # velocity feed-forward (0 = hold)
+        # Anti-windup: integrate the position error only WITHIN `i_band` of the setpoint
+        # (zero farther out). Unconditional integration saturated each transit -> the
+        # error grew leg-over-leg and the horizontal loop diverged.
+        near = (e_pos.norm(dim=-1, keepdim=True) < self.i_band).to(e_pos.dtype)
+        self._i = near * (self._i + e_pos * self.dt).clamp(-self.i_limit, self.i_limit)
+        f_des = self.kp * e_pos + self.kv * e_vel + self.ki * self._i + sp.acceleration
+        f_des[..., 2] += self.gravity  # gravity feed-forward (ENU up)
+        force_des = inertial.mass[..., None] * f_des  # (n, 3)
+        if self._tilt_limit:
+            # Tilt limit: cap the horizontal force so tilt stays <= tilt_max. A large
+            # position error otherwise demands an extreme tilt (1.4 m -> ~41 deg) that
+            # overshoots + clamps the allocator, diverging the horizontal loop. OFF for
+            # aggressive tracking whose feed-forward already needs a big tilt.
+            f_xy = force_des[..., :2]
+            f_xy_max = force_des[..., 2:3].clamp(min=1e-3) * math.tan(self._tilt_max)
+            fn = f_xy.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+            scale = (f_xy_max / fn).clamp(max=1.0)
+            force_des = torch.cat([f_xy * scale, force_des[..., 2:3]], dim=-1)
+
+        b3 = rot[..., 2]  # body-up in world
+        thrust = (force_des * b3).sum(dim=-1)  # project onto body-up
+
+        norm = force_des.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        b3_des = force_des / norm
+        yaw = torch.tensor(sp.yaw, device=dev)
+        c1 = torch.stack([yaw.cos(), yaw.sin(), torch.zeros((), device=dev)])
+        b2_des = torch.cross(b3_des, c1.expand_as(b3_des), dim=-1)
+        b2_des /= b2_des.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        b1_des = torch.cross(b2_des, b3_des, dim=-1)
+        rot_des = torch.stack([b1_des, b2_des, b3_des], dim=-1)  # (n, 3, 3)
+
+        # ---- Loop 2: SO(3) attitude error -> angular accel -> torque via inertia ----
+        err = rot_des.mT @ rot - rot.mT @ rot_des
+        e_rot = 0.5 * so3.vee(err)
+        e_omega = s.angular_velocity - sp.body_rate
+        ang_acc = -self.kr * e_rot - self.kw * e_omega
+        jw = inertial.inertia * s.angular_velocity
+        torque = inertial.inertia * ang_acc + torch.cross(
+            s.angular_velocity, jw, dim=-1
+        )
+
+        # Allocate [Fz, tau_x, tau_y] -> per-rotor thrust (applied force-at-links); the
+        # yaw is a pure body couple (a +z rotor force makes no yaw).
+        w = torch.stack([thrust, torque[..., 0], torque[..., 1]], dim=-1)
+        rotor_thrust = (w @ allocation.mT).clamp(min=0.0)
+        body_torque = torch.zeros_like(torque)
+        body_torque[..., 2] = torque[..., 2]
+        return Actuation(rotor_thrust=rotor_thrust, body_torque=body_torque)
+
+
+class ClassicalControllerBackend(Backend):
+    """`Backend` adapter over a pure `PIDController`: setpoint + live airframe facts."""
 
     def __init__(
         self,
@@ -61,7 +246,8 @@ class PDController(Backend):
 
         Args:
             rotor_x: (n_rotors,) body-FLU x offset [m] -- builds the force-at-links
-                allocation [Fz, tau_x, tau_y] -> per-rotor thrust.
+                allocation [Fz, tau_x, tau_y] -> per-rotor thrust (via
+                `mixer_allocation`, the SAME builder the airframe `Quadrotor` uses).
             rotor_y: (n_rotors,) body-FLU y rotor offset [m].
             mass: vehicle mass [kg] for the gravity feed-forward; scalar or (n,).
             dt: control period [s] (physics step), used to integrate the position error.
@@ -84,124 +270,69 @@ class PDController(Backend):
             tilt_limit: enable the tilt cap (default True). Turn OFF to track an
                 aggressive trajectory whose feed-forward already needs a large tilt.
         """
-        # Force-at-links control allocation: [Fz, tau_x, tau_y] -> per-rotor thrust. The
-        # rotor +z forces give collective + r x F roll/pitch (the vehicle applies them
-        # the rotor links); yaw is a separate body couple, so no kappa enters here.
-        rx = torch.as_tensor(rotor_x, dtype=torch.float32)
-        ry = torch.as_tensor(rotor_y, dtype=torch.float32)
-        mix3 = torch.stack([torch.ones_like(rx), ry, -rx])  # (3, n_rotors)
-        self._mix3_inv = torch.linalg.pinv(mix3)  # (n_rotors, 3)
-        self._mass = torch.as_tensor(mass, dtype=torch.float32)
-        self._inertia = torch.as_tensor(inertia, dtype=torch.float32)
-        self.dt = float(dt)
-        self.gravity = float(gravity)
-        self.i_limit = float(i_limit)
-        self.i_band = float(i_band)
-        self._tilt_max = float(tilt_max)
-        self._tilt_limit = bool(tilt_limit)
+        # Control POLICY -> the pure controller; airframe FACTS (geometry allocation +
+        # live mass/inertia) stay separate so one controller is airframe-agnostic.
+        cfg = PIDControllerCfg(
+            kp=kp,
+            kv=kv,
+            ki=ki,
+            kr=kr,
+            kw=kw,
+            i_limit=i_limit,
+            i_band=i_band,
+            dt=dt,
+            gravity=gravity,
+            tilt_max=tilt_max,
+            tilt_limit=tilt_limit,
+        )
+        self._pid = PIDController(cfg)
+        # Force-at-links control allocation: [Fz, tau_x, tau_y] -> per-rotor thrust,
+        # built from the geometry (yaw is a separate body couple, so no kappa here).
+        self._alloc = mixer_allocation(rotor_x, rotor_y)  # (n_rotors, 3)
+        self._inertial = InertialProperties(
+            torch.as_tensor(mass, dtype=torch.float32),
+            torch.as_tensor(inertia, dtype=torch.float32),
+        )
         self._sp_pos = torch.tensor(position, dtype=torch.float32)
         self._sp_vel = torch.zeros(3)  # velocity feed-forward (0 = hold; set to track)
         self._sp_acc = torch.zeros(3)  # acceleration feed-forward (0 = hold)
         self._sp_body_rate = torch.zeros(3)  # body-rate feed-forward (0 = hold)
         self._sp_yaw = float(yaw)
-        # Gains: (3,) shared across the batch, or (N, 3) per-env (a gain sweep). The
-        # loop math (`self.kp * e_pos` etc.) broadcasts against the (N, 3) errors.
-        self.kp = torch.as_tensor(kp, dtype=torch.float32)
-        self.kv = torch.as_tensor(kv, dtype=torch.float32)
-        self.ki = torch.as_tensor(ki, dtype=torch.float32)
-        self.kr = torch.as_tensor(kr, dtype=torch.float32)
-        self.kw = torch.as_tensor(kw, dtype=torch.float32)
         self._state: State | None = None
-        self._i: torch.Tensor | None = None  # position-error integral, lazily sized
 
-    def to(self, device: torch.device | str) -> PDController:
-        """Move gains / setpoint / mass / inertia / integrator to `device`."""
-        self._mass = self._mass.to(device)
-        self._inertia = self._inertia.to(device)
-        self._mix3_inv = self._mix3_inv.to(device)
+    def to(self, device: torch.device | str) -> ClassicalControllerBackend:
+        """Move the controller, airframe facts, and setpoint to `device`."""
+        self._pid.to(device)
+        self._inertial.to(device)
+        self._alloc = self._alloc.to(device)
         self._sp_pos = self._sp_pos.to(device)
         self._sp_vel = self._sp_vel.to(device)
         self._sp_acc = self._sp_acc.to(device)
         self._sp_body_rate = self._sp_body_rate.to(device)
-        for name in ("kp", "kv", "ki", "kr", "kw"):
-            setattr(self, name, getattr(self, name).to(device))
-        if self._i is not None:
-            self._i = self._i.to(device)
         return self
 
     # ------------------------------------------------------------------ Backend hooks
     def update_state(self, state: State) -> None:
-        """Latch the State; lazily allocate the integrator to (num_envs, 3)."""
+        """Latch the State for the next `actuation()`."""
         self._state = state
-        if self._i is None or self._i.shape[0] != state.position.shape[0]:
-            self._i = torch.zeros_like(state.position)
 
     def actuation(self) -> Actuation:
-        """Run one geometric control step; return the per-rotor-thrust `Actuation`."""
+        """Assemble the setpoint and delegate one step to the `PIDController`."""
         s = self._state
-        if s is None or self._i is None:
+        if s is None:
             raise RuntimeError("update_state() must be called before actuation()")
-        dev = s.position.device
-        rot = so3.quat_to_matrix(s.attitude)  # body (FLU) -> world (ENU); cols = axes
-
-        # ---- Loop 1: position/velocity (+ integral) -> thrust + desired attitude ----
-        e_pos = self._sp_pos - s.position
-        e_vel = self._sp_vel - s.linear_velocity  # velocity feed-forward (0 = hold)
-        # Anti-windup: integrate the position error only WITHIN `i_band` of the setpoint
-        # (zero farther out). Unconditional integration saturated each transit -> the
-        # error grew leg-over-leg and the horizontal loop diverged.
-        near = (e_pos.norm(dim=-1, keepdim=True) < self.i_band).to(e_pos.dtype)
-        self._i = near * (self._i + e_pos * self.dt).clamp(-self.i_limit, self.i_limit)
-        f_des = self.kp * e_pos + self.kv * e_vel + self.ki * self._i + self._sp_acc
-        f_des[..., 2] += self.gravity  # gravity feed-forward (ENU up)
-        force_des = self._mass[..., None] * f_des  # (n, 3)
-        if self._tilt_limit:
-            # Tilt limit: cap the horizontal force so tilt stays <= tilt_max. A large
-            # position error otherwise demands an extreme tilt (1.4 m -> ~41 deg) that
-            # overshoots + clamps the allocator, diverging the horizontal loop. OFF for
-            # aggressive tracking whose feed-forward already needs a big tilt.
-            f_xy = force_des[..., :2]
-            f_xy_max = force_des[..., 2:3].clamp(min=1e-3) * math.tan(self._tilt_max)
-            fn = f_xy.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-            scale = (f_xy_max / fn).clamp(max=1.0)
-            force_des = torch.cat([f_xy * scale, force_des[..., 2:3]], dim=-1)
-
-        b3 = rot[..., 2]  # body-up in world
-        thrust = (force_des * b3).sum(dim=-1)  # project onto body-up
-
-        norm = force_des.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-        b3_des = force_des / norm
-        yaw = torch.tensor(self._sp_yaw, device=dev)
-        c1 = torch.stack([yaw.cos(), yaw.sin(), torch.zeros((), device=dev)])
-        b2_des = torch.cross(b3_des, c1.expand_as(b3_des), dim=-1)
-        b2_des /= b2_des.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-        b1_des = torch.cross(b2_des, b3_des, dim=-1)
-        rot_des = torch.stack([b1_des, b2_des, b3_des], dim=-1)  # (n, 3, 3)
-
-        # ---- Loop 2: SO(3) attitude error -> angular accel -> torque via inertia ----
-        err = rot_des.mT @ rot - rot.mT @ rot_des
-        e_rot = 0.5 * so3.vee(err)
-        e_omega = s.angular_velocity - self._sp_body_rate
-        ang_acc = -self.kr * e_rot - self.kw * e_omega
-        jw = self._inertia * s.angular_velocity
-        torque = self._inertia * ang_acc + torch.cross(s.angular_velocity, jw, dim=-1)
-
-        # Allocate [Fz, tau_x, tau_y] -> per-rotor thrust (applied force-at-links); the
-        # yaw is a pure body couple (a +z rotor force makes no yaw).
-        w = torch.stack([thrust, torque[..., 0], torque[..., 1]], dim=-1)
-        rotor_thrust = (w @ self._mix3_inv.T).clamp(min=0.0)
-        body_torque = torch.zeros_like(torque)
-        body_torque[..., 2] = torque[..., 2]
-        return Actuation(rotor_thrust=rotor_thrust, body_torque=body_torque)
+        sp = QuadrotorControlSetpoint(
+            position=self._sp_pos,
+            velocity=self._sp_vel,
+            acceleration=self._sp_acc,
+            body_rate=self._sp_body_rate,
+            yaw=self._sp_yaw,
+        )
+        return self._pid.compute(s, sp, self._inertial, self._alloc)
 
     def reset(self, env_ids: Any = None) -> None:
         """Clear the position-error integrator for the given envs."""
-        if self._i is None:
-            return
-        if env_ids is None:
-            self._i.zero_()
-        else:
-            self._i[env_ids] = 0.0
+        self._pid.reset(env_ids)
 
     # ------------------------------------------------------------------ setpoint API
     def set_reference(

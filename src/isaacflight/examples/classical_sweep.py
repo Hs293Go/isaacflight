@@ -49,7 +49,7 @@ from pathlib import Path  # noqa: E402
 
 import torch  # noqa: E402
 
-from isaacflight.classical_gnc.control import PDController  # noqa: E402
+from isaacflight.classical_gnc.control import ClassicalControllerBackend  # noqa: E402
 from isaacflight.classical_gnc.eskf import Eskf, EskfConfig  # noqa: E402
 from isaacflight.classical_gnc.trajectory import saddle  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
@@ -224,7 +224,7 @@ def run_sweep(
         noise=MagnetometerNoiseConfig(),
         generator=gen,
     )
-    pd = PDController(
+    pd = ClassicalControllerBackend(
         rotor_x=rotor_x,
         rotor_y=rotor_y,
         mass=mass,

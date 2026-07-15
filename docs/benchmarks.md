@@ -30,8 +30,8 @@ random inputs (`scripts/bench_kernel.py`, 2026-07).
 | so3.quat_multiply | cuda | 10,135 | 10,411 | 10,192 | 10,372 |
 | so3 euler->quat->euler | cpu | 9,824 | 9,306 | 7,091 | 1,818 |
 | so3 euler->quat->euler | cuda | 3,850 | 4,044 | 3,844 | 3,995 |
-| PDController state->wrench | cpu | 5,684 | 5,019 | 2,658 | 256 |
-| PDController state->wrench | cuda | 2,313 | 2,335 | 2,340 | 606 |
+| ClassicalControllerBackend state->wrench | cpu | 5,684 | 5,019 | 2,658 | 256 |
+| ClassicalControllerBackend state->wrench | cuda | 2,313 | 2,335 | 2,340 | 606 |
 | Quadrotor.thrusts cmd->force | cpu | 58,359 | 55,001 | 40,175 | 4,914 |
 | Quadrotor.thrusts cmd->force | cuda | 30,503 | 31,741 | 31,281 | 30,896 |
 | ESKF predict+update | cpu | 1,970 | 1,042 | 452 | 33 |
@@ -47,8 +47,8 @@ random inputs (`scripts/bench_kernel.py`, 2026-07).
 | so3.quat_multiply | cuda | 1.01e+04 | 6.66e+05 | 1.04e+07 | 1.7e+08 |
 | so3 euler->quat->euler | cpu | 9.82e+03 | 5.96e+05 | 7.26e+06 | 2.98e+07 |
 | so3 euler->quat->euler | cuda | 3.85e+03 | 2.59e+05 | 3.94e+06 | 6.55e+07 |
-| PDController state->wrench | cpu | 5.68e+03 | 3.21e+05 | 2.72e+06 | 4.2e+06 |
-| PDController state->wrench | cuda | 2.31e+03 | 1.49e+05 | 2.4e+06 | 9.93e+06 |
+| ClassicalControllerBackend state->wrench | cpu | 5.68e+03 | 3.21e+05 | 2.72e+06 | 4.2e+06 |
+| ClassicalControllerBackend state->wrench | cuda | 2.31e+03 | 1.49e+05 | 2.4e+06 | 9.93e+06 |
 | Quadrotor.thrusts cmd->force | cpu | 5.84e+04 | 3.52e+06 | 4.11e+07 | 8.05e+07 |
 | Quadrotor.thrusts cmd->force | cuda | 3.05e+04 | 2.03e+06 | 3.2e+07 | 5.06e+08 |
 | ESKF predict+update | cpu | 1.97e+03 | 6.67e+04 | 4.63e+05 | 5.41e+05 |
@@ -64,7 +64,7 @@ random inputs (`scripts/bench_kernel.py`, 2026-07).
   envs the CPU needs ~30 ms per predict+update cycle (non-viable for a 100 Hz filter
   sweep) while CUDA does it in ~3.7 ms. This is what makes the 4096-vector
   classical-tuning story (`classical_sweep`) practical.
-- **`PDController` barely gains from the GPU** (dozens of tiny elementwise kernels per
+- **`ClassicalControllerBackend` barely gains from the GPU** (dozens of tiny elementwise kernels per
   step). If it ever matters at scale, `torch.compile`/CUDA-graph capture is the known
   lever — not rewriting the math.
 
