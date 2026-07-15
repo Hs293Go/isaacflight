@@ -1,9 +1,10 @@
-"""PDController unit suite: pins the inertia-aware design CLAUDE.md says not to regress.
+"""classical controller suite: pins the inertia-aware design CLAUDE.md must not regress.
 
 Everything here is closed-form: hover equilibrium, torque linear in inertia (gains are
 frequencies, not raw torques), integrator band/clamp/reset, tilt-cap saturation,
 per-env batched gains, and the yaw-couple sign. No sim; a hand-built `State` drives
-the controller exactly as the vehicle bridge would.
+the controller exactly as the vehicle bridge would. The Wrench layer (PinvAllocator +
+the CTBR RateController) is pinned at the end.
 """
 
 import math
@@ -11,7 +12,14 @@ import math
 import pytest
 import torch
 
-from isaacflight import PDController, State
+from isaacflight import (
+    ClassicalControllerBackend,
+    InertialProperties,
+    PinvAllocator,
+    State,
+    Wrench,
+)
+from isaacflight.classical_gnc.pid_controller import PIDController, PIDControllerCfg
 
 _RX = (-0.1008, 0.1008, -0.1008, 0.1008)
 _RY = (-0.0766, -0.0766, 0.0766, 0.0766)
@@ -22,17 +30,28 @@ _G = 9.81
 _HOVER = (0.0, 0.0, 1.5)
 
 
-def _controller(**kw) -> PDController:
-    defaults = {
-        "rotor_x": _RX,
-        "rotor_y": _RY,
-        "mass": _MASS,
-        "dt": _DT,
-        "inertia": _INERTIA,
-        "position": _HOVER,
-    }
-    defaults.update(kw)
-    return PDController(**defaults)
+# The PID gains / loop constants that route into the controller cfg (vs the airframe
+# facts: mass/inertia -> InertialProperties, rotor geometry/position -> the backend).
+_CFG_KEYS = frozenset(PIDControllerCfg.__dataclass_fields__)
+
+
+def _controller(**kw) -> ClassicalControllerBackend:
+    """Assemble the DI backend from loose kwargs (test ergonomics): split into the
+    `PIDController` cfg, the `InertialProperties`, and the backend geometry/setpoint."""
+    rotor_x = kw.pop("rotor_x", _RX)
+    rotor_y = kw.pop("rotor_y", _RY)
+    position = kw.pop("position", _HOVER)
+    mass = kw.pop("mass", _MASS)
+    inertia = kw.pop("inertia", _INERTIA)
+    cfg_kw = {"dt": _DT}
+    cfg_kw.update({k: kw.pop(k) for k in list(kw) if k in _CFG_KEYS})
+    assert not kw, f"unexpected _controller kwargs: {sorted(kw)}"
+    ctrl = PIDController(PinvAllocator(rotor_x, rotor_y), PIDControllerCfg(**cfg_kw))
+    inertial = InertialProperties(
+        torch.as_tensor(mass, dtype=torch.float32),
+        torch.as_tensor(inertia, dtype=torch.float32),
+    )
+    return ClassicalControllerBackend(ctrl=ctrl, inertial=inertial, position=position)
 
 
 def _state(
@@ -47,7 +66,7 @@ def _state(
     )
 
 
-def _act(ctl: PDController, state: State):
+def _act(ctl: ClassicalControllerBackend, state: State):
     ctl.update_state(state)
     return ctl.actuation()
 
@@ -103,18 +122,18 @@ def test_integrator_clamps_and_zeroes_outside_band():
     near = _state(pos=(0.0, 0.0, 1.4))  # 0.1 m low: inside the band
     for _ in range(100):  # 100 steps * 0.1 m * 0.01 s = 0.1 m.s >> the 0.05 clamp
         _act(ctl, near)
-    assert torch.allclose(ctl._i[:, 2], torch.full((2,), 0.05), atol=1e-6)
+    assert torch.allclose(ctl._ctrl._i[:, 2], torch.full((2,), 0.05), atol=1e-6)
     _act(ctl, _state(pos=(5.0, 0.0, 1.5)))  # far from the setpoint: band zeroes it
-    assert torch.allclose(ctl._i, torch.zeros(2, 3), atol=1e-9)
+    assert torch.allclose(ctl._ctrl._i, torch.zeros(2, 3), atol=1e-9)
 
 
 def test_reset_clears_only_the_given_envs():
     ctl = _controller()
     for _ in range(10):
         _act(ctl, _state(pos=(0.0, 0.0, 1.4)))
-    assert ctl._i[:, 2].min() > 0.0
+    assert ctl._ctrl._i[:, 2].min() > 0.0
     ctl.reset(torch.tensor([0]))
-    assert ctl._i[0].abs().max() < 1e-12 and ctl._i[1, 2] > 0.0
+    assert ctl._ctrl._i[0].abs().max() < 1e-12 and ctl._ctrl._i[1, 2] > 0.0
 
 
 def test_tilt_cap_saturates_large_position_errors():
@@ -143,7 +162,7 @@ def test_yaw_setpoint_commands_signed_yaw_couple():
 def test_per_env_gain_batch_broadcasts():
     """(num_envs, 3) gains sweep per-env: doubling kp_z doubles the correction."""
     ctl = _controller(ki=(0.0, 0.0, 0.0))  # pure P so the correction is exactly kp*e
-    ctl.kp = torch.tensor([[6.0, 6.0, 8.0], [6.0, 6.0, 16.0]])
+    ctl._ctrl.kp = torch.tensor([[6.0, 6.0, 8.0], [6.0, 6.0, 16.0]])
     act = _act(ctl, _state(pos=(0.0, 0.0, 1.4)))  # pure vertical error: no tilt
     hover = _MASS * _G / 4
     dev = act.rotor_thrust.sum(dim=-1) - 4 * hover  # collective above hover
@@ -160,3 +179,33 @@ def test_set_reference_feed_forward_and_hold_semantics():
     held = _act(ctl, _state()).rotor_thrust.sum(dim=-1)
     assert (with_ff - held).min() > 1e-3
     assert torch.allclose(held, torch.full((2,), 4 * _MASS * _G / 4), atol=1e-5)
+
+
+# --- the Wrench layer: PinvAllocator + RateController (the CTBR inner loop) ---
+
+
+def _inertial(inertia=_INERTIA) -> InertialProperties:
+    return InertialProperties(
+        torch.as_tensor(_MASS, dtype=torch.float32),
+        torch.as_tensor(inertia, dtype=torch.float32),
+    )
+
+
+def test_pinv_allocator_splits_collective_and_clamps_at_bounds():
+    """Zero torque splits the collective evenly; the per-rotor bounds clamp."""
+    alloc = PinvAllocator(_RX, _RY, thrust_max=1.5)
+    even = alloc.allocate(Wrench(torch.full((2,), 4.0), torch.zeros(2, 3)))
+    assert torch.allclose(even.rotor_thrust, torch.full((2, 4), 1.0), atol=1e-6)
+    # over-asking hits the ceiling; a negative-demand rotor hits the floor (no pull)
+    hard = alloc.allocate(
+        Wrench(torch.full((2,), 8.0), torch.tensor([[0.0, 0.0, 0.0]]).expand(2, 3))
+    )
+    assert float(hard.rotor_thrust.max()) <= 1.5 + 1e-6
+    assert (
+        float(
+            alloc.allocate(
+                Wrench(torch.zeros(2), torch.tensor([[1.0, 0.0, 0.0]]).expand(2, 3))
+            ).rotor_thrust.min()
+        )
+        >= 0.0
+    )

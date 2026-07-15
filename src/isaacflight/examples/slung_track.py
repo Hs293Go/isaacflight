@@ -11,9 +11,10 @@ the load's mass-normalized net acceleration):
     x_d(t)   = r_payload_ref(t) + L * q_hat(t)              # nominal drone position
     drone ref = x_d + clamp(Kpp e_p + Kdp e_v, 0.3 L)       # payload-error feedback
 
-fed to the stock `PDController` (total mass for the gravity feed-forward -- the
-static tension rides through the drone thrust; drone-only inertia for the attitude
-loop). Payload state is truth-read (a mocap assumption); the drone flies on truth too.
+fed to the stock `ClassicalControllerBackend` (total mass for the gravity feed-forward
+-- the static tension rides through the drone thrust; drone-only inertia for the
+attitude loop). Payload state is truth-read (a mocap assumption); the drone flies on
+truth too.
 
 HONEST EXPECTATION: the quasi-static map ignores the swing mode (~3.5 rad/s here),
 which sits ON TOP of the PD position-loop bandwidth -- gusts ring the pendulum and
@@ -49,8 +50,19 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-from isaacflight import Actuation, PayloadCfg, WindCfg, WindField  # noqa: E402
-from isaacflight.classical_gnc.control import PDController  # noqa: E402
+from isaacflight import (  # noqa: E402
+    Actuation,
+    ClassicalControllerBackend,
+    InertialProperties,
+    PayloadCfg,
+    PinvAllocator,
+    WindCfg,
+    WindField,
+)
+from isaacflight.classical_gnc.pid_controller import (  # noqa: E402
+    PIDController,
+    PIDControllerCfg,
+)
 from isaacflight.classical_gnc.trajectory import circle  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 
@@ -67,13 +79,16 @@ _CLAMP = 0.3  # outer-loop correction clamp, as a fraction of cable length
 class _SlungEnv(LabVectorizedEnv):
     """Task-less slung env: cascade in `_pre_physics_step`, shared wind environment.
 
-    The step hooks run the payload-tracking cascade (truth state -> outer payload PD
-    -> `PDController` -> force-at-links) against a shared reference; the shipped
-    `_environment_forces` supplies wind drag so the craft feels the same environment
-    as the stock rotor path. Never terminates -- a ringing env keeps its large RMS.
+    The step hooks run the payload-tracking cascade (truth state -> outer payload PD ->
+    `ClassicalControllerBackend` -> force-at-links) against a shared reference; the
+    shipped `_environment_forces` supplies wind drag so the craft feels the same
+    environment as the stock rotor path. Never terminates -- a ringing env keeps its
+    large RMS.
     """
 
-    def arm(self, pd: PDController, refs, cable_length: float, rec_k: int = 0) -> None:
+    def arm(
+        self, pd: ClassicalControllerBackend, refs, cable_length: float, rec_k: int = 0
+    ) -> None:
         """Attach the controller + (payload_ref x3, drone_ref x3) tensors; zero sums."""
         self._pd = pd
         self._r_p, self._v_p, self._a_p, self._x_d, self._v_d, self._a_d = refs
@@ -225,12 +240,11 @@ def run_track(seeds: int, laps: int, seed: int, rec: bool) -> tuple[dict, dict]:
     bid = int(env._robot.find_bodies("body")[0][0])
     inertia_full = env._robot.root_physx_view.get_inertias()[0, bid].reshape(3, 3)
     inertia = torch.diagonal(inertia_full).to(dev).clamp_min(1e-6)
-    pd = PDController(
-        rotor_x=rotor_x,
-        rotor_y=rotor_y,
-        mass=env.total_mass,
-        dt=_DT,
-        inertia=inertia,
+    pd = ClassicalControllerBackend(
+        ctrl=PIDController(PinvAllocator(rotor_x, rotor_y), PIDControllerCfg(dt=_DT)),
+        inertial=InertialProperties(
+            mass=torch.as_tensor(env.total_mass), inertia=inertia
+        ),
         position=tuple(float(v) for v in x_d[0]),
     ).to(dev)
 

@@ -9,7 +9,7 @@ the reference every RL policy is measured against.
 flowchart LR
     V["Vehicle"] -->|true State| SEN["Imu · LocalPosition<br/>(noisy)"]
     SEN -->|accel, gyro, pos| E["Eskf<br/>(estimator)"]
-    E -->|estimated State| C["PDController"]
+    E -->|estimated State| C["ClassicalControllerBackend"]
     C -->|Actuation| V
 ```
 
@@ -51,16 +51,16 @@ est = eskf.state()                      # the estimated State the controller con
       needed for anything that turns. The ESKF is currently single-instance (single vehicle /
       SITL); a batched version is future work.
 
-## The controller — [`PDController`][isaacflight.classical_gnc.control.PDController]
+## The controller — [`ClassicalControllerBackend`][isaacflight.classical_gnc.control.ClassicalControllerBackend]
 
 A two-loop geometric controller (Lee et al.): an outer position/velocity loop picks a desired
 thrust and attitude; an inner attitude loop drives the SO(3) error to zero. It is a `Backend`,
 so it consumes a `State` and emits an `Actuation`:
 
 ```python
-from isaacflight import PDController
+from isaacflight import ClassicalControllerBackend
 
-ctl = PDController(
+ctl = ClassicalControllerBackend(
     rotor_x=(-0.1008, 0.1008, -0.1008, 0.1008),   # body-FLU rotor offsets [m]
     rotor_y=(-0.0766, -0.0766, 0.0766, 0.0766),
     mass=mass, dt=0.01, inertia=inertia,           # mass & inertia read live from the USD
@@ -87,7 +87,7 @@ they are pure frequencies. The consequence is the whole point:
 
 !!! tip "The same gains hold a 0.5 kg racer and a heavier craft"
     Raw torque gains tuned for one airframe blow up a lighter one. By expressing the loop as a
-    frequency and letting the inertia do the unit conversion, `PDController`'s gains are
+    frequency and letting the inertia do the unit conversion, `ClassicalControllerBackend`'s gains are
     **airframe-independent**. Don't regress this by folding inertia back into the gains.
 
 The outer loop adds a gravity feed-forward and a *banded* integrator (integrate only within a

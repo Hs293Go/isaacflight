@@ -140,8 +140,8 @@ def saddle(
     climbing, y-crossing diagonals (a figure-8 footprint). Tied into a CLOSED loop --
     the first and last waypoint coincide with a matched tangent velocity, so the seam is
     C-continuous (0 gap). Returns (ts, pos, vel, acc) -- each (T, 3) numpy in ENU; the
-    drone spawns MOVING at vel[0]. Peaks ~28 deg tilt, so fly it with the PDController's
-    tilt limit OFF (`tilt_limit=False`).
+    drone spawns MOVING at vel[0]. Peaks ~28 deg tilt, so fly it with the
+    ClassicalControllerBackend's tilt limit OFF (`tilt_limit=False`).
     """
     r, h, w, ll = 1.5, 4.0, 1.2, 3.0
     hb = h - 2 * r  # bottom altitude

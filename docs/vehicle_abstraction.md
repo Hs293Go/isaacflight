@@ -170,13 +170,13 @@ into a command_ — never in the data contract:
 
 | control source                                             | backend        | how `actuation()` produces the command                                                                      | blocks?                            |
 | ---------------------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| **Traditional** ([trad_ec](trad_ec.md))                    | `PDController` | a cascaded geometric SE(3) law on `State` (or an `Eskf` estimate) → `rotor_thrust` + the yaw `body_torque`  | no                                 |
+| **Traditional** ([trad_ec](trad_ec.md))                    | `ClassicalControllerBackend` | a cascaded geometric SE(3) law on `State` (or an `Eskf` estimate) → `rotor_thrust` + the yaw `body_torque`  | no                                 |
 | **Reinforcement learning** ([rl_policies](rl_policies.md)) | _the policy_   | one forward pass of the trained network on the observation → per-rotor command                              | no                                 |
 | **Real autopilot / SITL** ([sitl](sitl_integration.md))    | `Px4Backend`   | encode state + sensors into a MAVLink HIL exchange with PX4 / ArduPilot; decode the returned motor commands | **yes** — the autopilot round-trip |
 
 Because the contract is identical, everything _around_ a backend — the
 estimator, the reward, the mission, the reset — is untouched when you swap one
-for another. `PDController` and `Px4Backend` subclass `Backend` directly;
+for another. `ClassicalControllerBackend` and `Px4Backend` subclass `Backend` directly;
 `update_sensor` is the one method only the autopilot overrides (a controller or
 policy on ground-truth state ignores it, and the base class no-ops it).
 

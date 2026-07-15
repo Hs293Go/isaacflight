@@ -15,8 +15,17 @@ Vehicle=Articulation, Sensor, Backend, Actuation, Task, Runner — all batched.
 from isaacflight import conversions, so3
 from isaacflight.actuation import Actuation
 from isaacflight.backends import Backend
-from isaacflight.classical_gnc.control import PDController
+from isaacflight.classical_gnc.control import ClassicalControllerBackend
+from isaacflight.classical_gnc.controller import (
+    Allocator,
+    InertialProperties,
+    QuadrotorController,
+    QuadrotorControlSetpoint,
+    Wrench,
+)
 from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
+from isaacflight.classical_gnc.pid_controller import PIDController, PIDControllerCfg
+from isaacflight.classical_gnc.pinv_allocator import PinvAllocator
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
 from isaacflight.payload import PayloadCfg
 from isaacflight.quadrotor import BodyDrag, Quadrotor
@@ -43,16 +52,19 @@ from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
 __all__ = [
     "Actuation",
+    "Allocator",
     "Backend",
     "Barometer",
     "BarometerMeasurement",
     "BarometerNoiseConfig",
     "BodyDrag",
+    "ClassicalControllerBackend",
     "Eskf",
     "EskfConfig",
     "Imu",
     "ImuMeasurement",
     "ImuNoiseConfig",
+    "InertialProperties",
     "InstantMotor",
     "LaggedMotor",
     "LocalPosition",
@@ -64,9 +76,13 @@ __all__ = [
     "MagnetometerNoiseConfig",
     "Motor",
     "MotorDRConfig",
-    "PDController",
+    "PIDController",
+    "PIDControllerCfg",
     "PayloadCfg",
+    "PinvAllocator",
     "Quadrotor",
+    "QuadrotorControlSetpoint",
+    "QuadrotorController",
     "Runner",
     "Sensor",
     "State",
@@ -76,6 +92,7 @@ __all__ = [
     "Vehicle",
     "WindCfg",
     "WindField",
+    "Wrench",
     "conversions",
     "quadratic_drag",
     "so3",

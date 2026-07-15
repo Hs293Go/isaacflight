@@ -49,8 +49,14 @@ from pathlib import Path  # noqa: E402
 
 import torch  # noqa: E402
 
-from isaacflight.classical_gnc.control import PDController  # noqa: E402
+from isaacflight.classical_gnc.control import ClassicalControllerBackend  # noqa: E402
+from isaacflight.classical_gnc.controller import InertialProperties  # noqa: E402
 from isaacflight.classical_gnc.eskf import Eskf, EskfConfig  # noqa: E402
+from isaacflight.classical_gnc.pid_controller import (  # noqa: E402
+    PIDController,
+    PIDControllerCfg,
+)
+from isaacflight.classical_gnc.pinv_allocator import PinvAllocator  # noqa: E402
 from isaacflight.classical_gnc.trajectory import saddle  # noqa: E402
 from isaacflight.lab.runner import LabVectorizedEnv, LabVectorizedEnvCfg  # noqa: E402
 from isaacflight.mavlink.geo_mag import field_ned_gauss  # noqa: E402
@@ -224,19 +230,19 @@ def run_sweep(
         noise=MagnetometerNoiseConfig(),
         generator=gen,
     )
-    pd = PDController(
-        rotor_x=rotor_x,
-        rotor_y=rotor_y,
-        mass=mass,
-        dt=_DT,
-        inertia=inertia,
-        position=(float(r0[0]), float(r0[1]), float(r0[2])),
-        kp=kp_env,
+    sweep_cfg = PIDControllerCfg(
+        kp=kp_env,  # (N, 3) per-env gain vectors -- THE sweep knob
         kv=kv_env,
         ki=(0.1, 0.1, 0.1),
         kr=(40.0, 40.0, 20.0),
         kw=(8.0, 8.0, 4.0),
         tilt_limit=False,  # the saddle's feed-forward needs up to ~28 deg tilt
+        dt=_DT,
+    )
+    pd = ClassicalControllerBackend(
+        ctrl=PIDController(PinvAllocator(rotor_x, rotor_y), sweep_cfg),
+        inertial=InertialProperties(mass=torch.as_tensor(mass), inertia=inertia),
+        position=(float(r0[0]), float(r0[1]), float(r0[2])),
     ).to(dev)
     env.arm(
         imu,

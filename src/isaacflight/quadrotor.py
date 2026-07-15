@@ -9,8 +9,8 @@ link (PhysX forms r x F roll/pitch) and the couple on the body -- force-at-links
 The airframe owns its geometry directly and is NOT a mixer: the rotor positions
 are realized by the USD rotor links, and `thrusts` needs only yaw-signs + kappa.
 Control allocation (a desired wrench -> per-rotor commands) lives in the wrench-based
-controller (`PDController`), built from this geometry. Mass / inertia are the
-Articulation's; `hover_thrust` / `thrust_to_weight` derive hover + TWR from a mass.
+controller (`ClassicalControllerBackend`), built from this geometry. Mass / inertia are
+the Articulation's; `hover_thrust` / `thrust_to_weight` derive hover + TWR from a mass.
 """
 
 from __future__ import annotations
@@ -50,6 +50,24 @@ class BodyDrag:
         self._c1 = self._c1.to(device)
         self._c2 = self._c2.to(device)
         return self
+
+
+def mixer_allocation(
+    rotor_x: torch.Tensor | tuple[float, ...],
+    rotor_y: torch.Tensor | tuple[float, ...],
+) -> torch.Tensor:
+    """Rotor geometry -> control allocation (the pinv of the force-at-links mixer).
+
+    Builds the mixer `[1, ry, -rx]` (each rotor's +z force gives collective + r x F
+    roll/pitch) and returns its pseudo-inverse: the (n_rotors, 3) map
+    `[Fz, tau_x, tau_y] -> per-rotor thrust`. The ONE builder -- `PinvAllocator`
+    wraps it as the allocation object, so the geometry math lives in a single place.
+    Yaw is a separate body couple, so no kappa enters here.
+    """
+    rx = torch.as_tensor(rotor_x, dtype=torch.float32)
+    ry = torch.as_tensor(rotor_y, dtype=torch.float32)
+    mix3 = torch.stack([torch.ones_like(rx), ry, -rx])  # (3, n_rotors)
+    return torch.linalg.pinv(mix3)  # (n_rotors, 3)
 
 
 class Quadrotor:
