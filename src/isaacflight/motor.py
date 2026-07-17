@@ -69,6 +69,17 @@ class Motor(ABC):
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Command (..., n) -> (per-rotor thrust [N], yaw reaction [N*m] | None)."""
 
+    @abstractmethod
+    def command_for(self, thrust: torch.Tensor) -> torch.Tensor:
+        """Invert the steady-state curve: desired thrust [N] -> command in [-1, 1].
+
+        The CTBR inner loop allocates per-rotor thrusts; this maps them back onto the
+        command space so `step` stays the one authority for the thrust that actually
+        results (lag, DR, reaction all still apply). Uses the NOMINAL max_thrust: a
+        DR'd powertrain deliberately tracks the request imperfectly -- that mismatch
+        is the sim2real robustness the DR exists to train.
+        """
+
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset any per-rotor state (no-op for a stateless motor)."""
         _ = env_ids
@@ -115,6 +126,10 @@ class InstantMotor(Motor):
         if self._thrust_scale is not None:
             thrust *= self._thrust_scale  # per-env DR (ones until randomized)
         return thrust, None
+
+    def command_for(self, thrust: torch.Tensor) -> torch.Tensor:
+        """Exact inverse of the linear curve (clamped to the command range)."""
+        return (2.0 * thrust / self.max_thrust - 1.0).clamp(-1.0, 1.0)
 
 
 class LaggedMotor(Motor):
@@ -182,6 +197,11 @@ class LaggedMotor(Motor):
             thrust *= self._thrust_scale  # per-env DR
         reaction = self._i_rotor * d_w * self._w_max  # i_rotor * dW [N*m], per rotor
         return thrust, reaction
+
+    def command_for(self, thrust: torch.Tensor) -> torch.Tensor:
+        """Steady-state inverse of the quadratic curve: cmd = 2*sqrt(T/max) - 1."""
+        w = (thrust / self.max_thrust).clamp(min=0.0).sqrt()
+        return (2.0 * w - 1.0).clamp(-1.0, 1.0)
 
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset the motor state to ~hover spin (w=0.5 at TWR 4) for `env_ids`."""

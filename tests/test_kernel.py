@@ -232,6 +232,25 @@ def test_lagged_motor_matches_the_closed_form_lag():
         assert torch.allclose(thrust, torch.full((1, 1), 4.6 * w_want**2), atol=1e-5)
 
 
+def test_motor_command_for_inverts_the_curve():
+    """command_for is the steady-state inverse: step(command_for(T)) settles at T."""
+    inst = InstantMotor(4.6)
+    want = torch.tensor([[0.0, 1.15, 2.3, 4.6]])
+    assert torch.allclose(inst.step(inst.command_for(want), 0.01)[0], want, atol=1e-6)
+    lag = LaggedMotor(4.6, num_envs=1, n_rotors=4, device="cpu")
+    cmds = lag.command_for(want)
+    thrust = None
+    for _ in range(600):  # hold the command until the lag settles (~20 tau)
+        thrust, _ = lag.step(cmds, 0.01)
+    assert torch.allclose(thrust, want, atol=1e-3)
+    # over-asking saturates at the command ceiling, not beyond it
+    over = torch.tensor([[9.9]])
+    assert float(inst.command_for(over)) <= 1.0 + 1e-9
+    assert float(lag.command_for(over)) <= 1.0 + 1e-9
+    assert float(inst.command_for(over)) > 0.99
+    assert float(lag.command_for(over)) > 0.99
+
+
 def test_motor_dr_tau_band_changes_lag_rate():
     """A larger tau scale lags harder: less spin gained in one step."""
     from isaacflight.motor import LaggedMotor, MotorDRConfig

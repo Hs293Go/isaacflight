@@ -118,6 +118,14 @@ class Quadrotor:
         yaw = -(self._yaw * (self._kappa * thrust + react)).sum(dim=-1)  # FLU body-z
         return thrust, yaw
 
+    def command_for(self, thrust: torch.Tensor) -> torch.Tensor:
+        """Per-rotor thrust [N] -> motor command [-1, 1] (the motor's inverse curve).
+
+        The CTBR path: an inner rate loop allocates thrusts, this maps them onto the
+        command space, and `thrusts` remains the single authority for what results.
+        """
+        return self._motor.command_for(thrust)
+
     def reset(self, env_ids: torch.Tensor | None = None) -> None:
         """Reset the motor state (a no-op for the stateless `InstantMotor`)."""
         self._motor.reset(env_ids)
