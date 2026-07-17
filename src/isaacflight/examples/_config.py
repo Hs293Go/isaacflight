@@ -42,6 +42,7 @@ class EnvCfg:
     dr_tau: float = 0.0  # per-env motor time-constant band (classical plant only)
     action_mode: str = "rotor"  # "rotor" (per-rotor) | "ctbr" (thrust + body rates)
     ctbr_rate_max: float = 3.0  # |body-rate setpoint| ceiling [rad/s] (ctbr only)
+    obs_source: str = "truth"  # "truth" (oracle) | "eskf" (sensors -> batched filter)
     latency_lo: int = 0  # per-env action delay band [physics steps], resampled per
     latency_hi: int = 0  # episode; hi=0 = off (a real offboard loop is 5-20 ms)
     # Slung rig + wind (isaacflight.payload / .wind). task=payload_track force-enables

@@ -32,6 +32,7 @@ import torch
 from isaacflight import (
     ActionDelay,
     Actuation,
+    Eskf,
     InertialProperties,
     PinvAllocator,
     RateController,
@@ -44,6 +45,14 @@ from isaacflight.lab.slung import author_slung_rig
 from isaacflight.lab.vehicle import ArticulationVehicle
 from isaacflight.motor import MotorDRConfig
 from isaacflight.payload import PayloadCfg
+from isaacflight.sensors import (
+    Imu,
+    ImuNoiseConfig,
+    LocalPosition,
+    LocalPositionNoiseConfig,
+    Magnetometer,
+    MagnetometerNoiseConfig,
+)
 from isaacflight.task import TaskFactory
 from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
@@ -82,6 +91,10 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     # drone-agnostic mode matching an autopilot's offboard body-rate interface).
     action_mode: Literal["rotor", "ctbr"] = "rotor"
     ctbr_rate_max: float = 3.0  # |body-rate setpoint| ceiling [rad/s] (ctbr only)
+    # Observation source: "truth" (PhysX state -- the oracle) | "eskf" (noisy
+    # IMU/GPS/compass -> batched ESKF: the estimate a deployed policy reads).
+    # Reward/termination stay on truth; only the policy's obs switches.
+    obs_source: Literal["truth", "eskf"] = "truth"
     # Per-env action-transport latency [physics steps], resampled per episode in
     # [lo, hi]; hi=0 = off. A real offboard loop (ROS 2 + DDS + PX4) is 5-20 ms.
     latency_steps_lo: int = 0
@@ -96,6 +109,74 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     # Slung-payload rig + wind field (both optional; None = the plain free-flyer).
     payload: PayloadCfg | None = None  # composed at spawn by isaacflight.lab.slung
     wind: WindCfg | None = None  # per-env wind; drag forces on the body + payload
+
+
+class _EnvEstimator:
+    """Batched sensors -> ESKF for the `obs_source="eskf"` observation path.
+
+    `classical_nav`'s Estimator (truth in, estimate out), env-shaped: N filters,
+    lazily initialized from the first true state (the KNOWN spawn), row-reset on
+    episode respawn. Calibrated-IMU noise (no turn-on bias -- an R-inflated filter
+    cannot observe a constant accel bias), a 2 cm position fix every step, a 50 Hz
+    compass (yaw is unobservable without one), EskfConfig defaults (R inflated ~5x
+    over the injected fix).
+    """
+
+    def __init__(self, num_envs: int, device: torch.device | str):
+        imu_noise = ImuNoiseConfig(
+            accel_turn_on_bias_sigma=0.0, gyro_turn_on_bias_sigma=0.0
+        )
+        self._imu = Imu(num_envs=num_envs, device=device, noise=imu_noise)
+        self._gps = LocalPosition(
+            num_envs=num_envs,
+            device=device,
+            noise=LocalPositionNoiseConfig(pos_std=(0.02, 0.02, 0.02)),
+        )
+        self._mag = Magnetometer(
+            num_envs=num_envs,
+            device=device,
+            update_rate=50.0,
+            noise=MagnetometerNoiseConfig(),
+        )
+        self._eskf: Eskf | None = None
+        self._device = device
+
+    def _ensure(self, true) -> Eskf:
+        """Lazy init from the first true state -- the spawn pose the operator knows."""
+        if self._eskf is None:
+            self._eskf = Eskf(
+                position=true.position,
+                attitude=true.attitude,
+                velocity=true.linear_velocity,
+                device=self._device,
+            )
+        return self._eskf
+
+    def step(self, true, dt: float) -> None:
+        """One predict/correct cycle from truth (pre-physics, the sweep's pattern)."""
+        eskf = self._ensure(true)
+        imu_m = self._imu.update(true, dt)  # rate 0 -> emits every step
+        eskf.predict(imu_m.accel, imu_m.gyro, dt)
+        gps_m = self._gps.update(true, dt)
+        if gps_m is not None:
+            eskf.update_position(gps_m.position)
+        mag_m = self._mag.update(true, dt)
+        if mag_m is not None:
+            eskf.update_mag(mag_m.field, self._mag.field_enu)
+
+    def state(self, true):
+        """The estimated `State` the policy observes."""
+        return self._ensure(true).state()
+
+    def reset(self, env_ids, position, attitude, velocity) -> None:
+        """Respawn rows: fresh sensor biases + a filter re-init from the spawn pose."""
+        self._imu.reset(env_ids)
+        self._gps.reset(env_ids)
+        self._mag.reset(env_ids)
+        if self._eskf is not None:
+            self._eskf.reset(
+                env_ids, position=position, attitude=attitude, velocity=velocity
+            )
 
 
 class LabVectorizedEnv(DirectRLEnv):
@@ -137,6 +218,15 @@ class LabVectorizedEnv(DirectRLEnv):
         if cfg.action_mode not in {"rotor", "ctbr"}:
             raise ValueError(
                 f"unknown action_mode '{cfg.action_mode}' (use 'rotor' | 'ctbr')"
+            )
+        if cfg.obs_source not in {"truth", "eskf"}:
+            raise ValueError(
+                f"unknown obs_source '{cfg.obs_source}' (use 'truth' | 'eskf')"
+            )
+        if cfg.obs_source == "eskf" and cfg.payload is not None:
+            raise ValueError(
+                "obs_source='eskf' estimates the VEHICLE state only; payload tasks "
+                "read payload state the filter does not carry (declared M0 scope)"
             )
         # ctbr: [thrust, p, q, r]; rotor: one command per rotor, from the spec
         cfg.action_space = 4 if cfg.action_mode == "ctbr" else len(af.rotor_x)
@@ -204,6 +294,9 @@ class LabVectorizedEnv(DirectRLEnv):
                 cfg.latency_steps_hi,
                 dev,
             )
+        self._estimator = None
+        if cfg.obs_source == "eskf":
+            self._estimator = _EnvEstimator(self.num_envs, dev)
 
     @property
     def task(self):
@@ -232,8 +325,11 @@ class LabVectorizedEnv(DirectRLEnv):
         self._actions = actions.clamp(-1.0, 1.0)
         if self._delay is not None:  # the plant sees an OLDER action (transport lag)
             self._actions = self._delay.step(self._actions)
+        true = self._vehicle.read_state()
+        if self._estimator is not None:  # pre-physics IMU -> predict lands post-physics
+            self._estimator.step(true, self.cfg.sim.dt)
         if self._task is not None:
-            self._task.pre_step(self._vehicle.read_state())
+            self._task.pre_step(true)
         self._vehicle.commit_step()  # latch v_before for the accel finite-diff
 
     def _apply_action(self):
@@ -294,7 +390,11 @@ class LabVectorizedEnv(DirectRLEnv):
         return body_force, payload_force
 
     def _get_observations(self) -> dict:
-        return {"policy": self._task.observation(self._vehicle.read_state())}
+        # The policy sees the configured source (truth | estimate); reward and
+        # termination stay on truth -- privileged training signals, honest obs.
+        true = self._vehicle.read_state()
+        state = true if self._estimator is None else self._estimator.state(true)
+        return {"policy": self._task.observation(state)}
 
     def _get_rewards(self) -> torch.Tensor:
         return self._task.reward(self._vehicle.read_state())
@@ -338,11 +438,21 @@ class LabVectorizedEnv(DirectRLEnv):
                 [spawn["linear_velocity"], spawn["angular_velocity"]], dim=-1
             )
             self._robot.write_root_velocity_to_sim(vel, env_ids)
+            spawn_pos = spawn["position"]  # env-local ENU, xyzw -- kernel frames
+            spawn_att = spawn["attitude"]
+            spawn_vel = spawn["linear_velocity"]
         else:
             root = self._robot.data.default_root_state[env_ids].clone()
             noise = self.cfg.spawn_noise * (2.0 * torch.rand_like(root[:, :3]) - 1.0)
             root[:, :3] += self.scene.env_origins[env_ids] + noise
             self._robot.write_root_pose_to_sim(root[:, :7], env_ids)
             self._robot.write_root_velocity_to_sim(root[:, 7:], env_ids)
+            spawn_pos = root[:, :3] - self.scene.env_origins[env_ids]  # back to local
+            spawn_att = conversions.quat_wxyz_to_xyzw(root[:, 3:7])
+            spawn_vel = root[:, 7:10]
         if self._delay is not None:  # fresh episode: zero history, redraw the delay
             self._delay.reset(env_ids)
+        if self._estimator is not None:  # the filter restarts from the new spawn
+            self._estimator.reset(
+                env_ids, position=spawn_pos, attitude=spawn_att, velocity=spawn_vel
+            )

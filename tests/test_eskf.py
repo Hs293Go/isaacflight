@@ -86,6 +86,44 @@ def test_batched_envs_are_independent():
     assert torch.allclose(b.linear_velocity[1], s.linear_velocity[0], atol=1e-5)
 
 
+def test_reset_env_ids_reinits_only_those_rows():
+    """reset(env_ids) row == a freshly constructed filter; other rows fly untouched."""
+    p0 = torch.tensor([0.0, 0.0, 1.5])
+    accel = torch.tensor([0.0, 0.0, _G])
+    dt = 0.01
+    vels = torch.tensor([[1.0, 0.0, 0.0], [0.0, -0.5, 0.0], [0.3, 0.3, 0.2]])  # (3, 3)
+
+    def drive(f, steps, offset):
+        for k in range(steps):
+            f.predict(accel.expand(3, 3), torch.zeros(3, 3), dt)
+            f.update_position(p0 + vels * ((k + offset + 1) * dt))
+
+    ref = Eskf(position=p0.expand(3, 3), attitude=_IDENT.expand(3, 4), device="cpu")
+    drive(ref, 150, 0)
+
+    poked = Eskf(position=p0.expand(3, 3), attitude=_IDENT.expand(3, 4), device="cpu")
+    drive(poked, 75, 0)
+    p_new = torch.tensor([[5.0, 5.0, 2.0]])  # respawn env 1 far from its track
+    poked.reset(torch.tensor([1]), position=p_new, attitude=_IDENT.expand(1, 4))
+    drive(poked, 75, 75)
+
+    # rows 0/2 never saw the reset -> identical to the untouched batch
+    r, q = ref.state(), poked.state()
+    for i in (0, 2):
+        assert torch.allclose(q.position[i], r.position[i], atol=1e-6)
+        assert torch.allclose(q.linear_velocity[i], r.linear_velocity[i], atol=1e-6)
+
+    # row 1 == a fresh filter constructed at the new pose, fed the same 75 fixes
+    fresh = Eskf(position=p_new, attitude=_IDENT.expand(1, 4), device="cpu")
+    for k in range(75):
+        fresh.predict(accel.expand(1, 3), torch.zeros(1, 3), dt)
+        fresh.update_position((p0 + vels[1] * ((k + 75 + 1) * dt)).expand(1, 3))
+    f = fresh.state()
+    assert torch.allclose(q.position[1], f.position[0], atol=1e-5)
+    assert torch.allclose(q.linear_velocity[1], f.linear_velocity[0], atol=1e-5)
+    assert torch.allclose(q.attitude[1], f.attitude[0], atol=1e-5)
+
+
 def test_per_env_config_sweeps_gains():
     """A tensor-valued EskfConfig gives each env its own filter -- the sweep knob."""
     p0 = torch.tensor([0.0, 0.0, 1.5])

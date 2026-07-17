@@ -111,13 +111,52 @@ class Eskf:
             + [c.init_accel_bias_std] * 3
             + [c.init_gyro_bias_std] * 3
         )
-        init_var = torch.stack([self._bc(s) for s in stds], dim=-1).square()  # (N, 15)
-        self.P = torch.diag_embed(init_var)  # (N, 15, 15)
+        self._init_var = torch.stack(
+            [self._bc(s) for s in stds], dim=-1
+        ).square()  # (N, 15), kept so reset() can restore rows to the init covariance
+        self.P = torch.diag_embed(self._init_var)  # (N, 15, 15)
 
     def _bc(self, x: float | torch.Tensor) -> torch.Tensor:
         """A config scalar or (N,) tensor -> (N,) on device (shared or per-env)."""
         t = torch.as_tensor(x, dtype=torch.float32, device=self._dev)
         return t.broadcast_to((self._n,))
+
+    # ---------------------------------------------------------------------- lifecycle
+    def reset(
+        self,
+        env_ids: torch.Tensor | None = None,
+        *,
+        position: torch.Tensor,
+        attitude: torch.Tensor,
+        velocity: torch.Tensor | None = None,
+    ) -> None:
+        """Re-init the filters for `env_ids` from a fresh reference pose, row-scoped.
+
+        The episodic-RL seam: a vectorized env respawns a subset of envs each step,
+        and those rows must restart exactly as a freshly-constructed filter would --
+        new pose in, biases zeroed, covariance back at the init values -- while the
+        surviving rows keep flying their own estimates untouched.
+
+        Args:
+            env_ids: (k,) rows to reset; None resets all N.
+            position: (k, 3) spawn positions (ENU).
+            attitude: (k, 4) spawn attitudes (xyzw).
+            velocity: (k, 3) spawn velocities; zeros when None.
+        """
+        idx = slice(None) if env_ids is None else env_ids
+        rows = self._n if env_ids is None else len(env_ids)
+        dev = self._dev
+        self.p[idx] = position.detach().to(dev).reshape(rows, 3)
+        self.q[idx] = attitude.detach().to(dev).reshape(rows, 4)
+        self.v[idx] = (
+            torch.zeros(rows, 3, device=dev)
+            if velocity is None
+            else velocity.detach().to(dev).reshape(rows, 3)
+        )
+        self.accel_bias[idx] = 0.0
+        self.gyro_bias[idx] = 0.0
+        self._last_gyro[idx] = 0.0
+        self.P[idx] = torch.diag_embed(self._init_var[idx])
 
     # --------------------------------------------------------------------- prediction
     def predict(self, accel: torch.Tensor, gyro: torch.Tensor, dt: float) -> None:
