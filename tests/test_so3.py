@@ -44,6 +44,20 @@ def _quat_close(a, b, atol=1e-10):
 # --- hat / vee --------------------------------------------------------------
 
 
+def test_quat_component_order_is_xyzw():
+    # The kernel convention as a FACT, not a docstring: scalar part LAST (the scipy
+    # as_quat() order). A pure yaw uses distinct z/w magnitudes so a wxyz layout
+    # cannot pass by symmetry.
+    q = so3.euler_to_quat(torch.tensor([0.0, 0.0, PI / 3], dtype=torch.float64))
+    want = torch.tensor(
+        [0.0, 0.0, math.sin(PI / 6), math.cos(PI / 6)], dtype=torch.float64
+    )
+    assert torch.allclose(q, want, atol=1e-12)
+    assert torch.allclose(
+        torch.as_tensor(Rot.from_euler("z", PI / 3).as_quat()), q, atol=1e-12
+    )
+
+
 def test_hat_is_cross_product_and_vee_inverts():
     gen = _rng()
     v = torch.randn(N, 3, generator=gen, dtype=torch.float64)

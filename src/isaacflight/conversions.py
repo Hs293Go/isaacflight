@@ -58,6 +58,11 @@ def quat_wxyz_to_xyzw(q: torch.Tensor) -> torch.Tensor:
     return q[..., [1, 2, 3, 0]]
 
 
+def quat_xyzw_to_wxyz(q: torch.Tensor) -> torch.Tensor:
+    """Kernel (x, y, z, w) -> Isaac articulation (w, x, y, z); inverse of the above."""
+    return q[..., [3, 0, 1, 2]]
+
+
 def quat_xyzw_to_euler_xyz(q: torch.Tensor) -> torch.Tensor:
     """Intrinsic XYZ (roll, pitch, yaw) from an (x, y, z, w) quat; matches scipy 'xyz'.
 

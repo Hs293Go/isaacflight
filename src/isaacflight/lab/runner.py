@@ -35,6 +35,7 @@ from isaacflight import (
     InertialProperties,
     PinvAllocator,
     RateController,
+    conversions,
     so3,
 )
 from isaacflight.airframe import build_quadrotor, load_airframe
@@ -330,7 +331,7 @@ class LabVectorizedEnv(DirectRLEnv):
             # Task owns the spawn (racing: behind a random gate). ENU-FLU -> Isaac: add
             # env origins, convert the quat xyzw -> wxyz at the boundary.
             pos = spawn["position"] + self.scene.env_origins[env_ids]
-            quat_wxyz = spawn["attitude"][:, [3, 0, 1, 2]]
+            quat_wxyz = conversions.quat_xyzw_to_wxyz(spawn["attitude"])
             pose = torch.cat([pos, quat_wxyz], dim=-1)
             self._robot.write_root_pose_to_sim(pose, env_ids)
             vel = torch.cat(

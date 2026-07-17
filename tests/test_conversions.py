@@ -5,7 +5,13 @@ import pytest
 from scipy.spatial.transform import Rotation
 import torch
 
-from isaacflight.conversions import quat_aero_isaac, vec_enu_ned, vec_flu_frd
+from isaacflight.conversions import (
+    quat_aero_isaac,
+    quat_wxyz_to_xyzw,
+    quat_xyzw_to_wxyz,
+    vec_enu_ned,
+    vec_flu_frd,
+)
 
 
 def as_2dtensor(v):
@@ -100,3 +106,20 @@ def test_quat_aero_isaac_level_yaw_identity():
 def test_quat_aero_isaac_rejects_non_quaternion():
     with pytest.raises(ValueError, match="4 components"):
         quat_aero_isaac(as_2dtensor([0.0, 0.0, 1.0]))
+
+
+def test_quat_wxyz_xyzw_reorder_known_answer_and_round_trip():
+    # The Isaac boundary reorder as a fact: articulation identity (w,x,y,z)=(1,0,0,0)
+    # -> kernel identity (x,y,z,w)=(0,0,0,1); labeled components map one-to-one.
+    torch.testing.assert_close(
+        quat_wxyz_to_xyzw(as_2dtensor([1.0, 0.0, 0.0, 0.0])),
+        as_2dtensor([0.0, 0.0, 0.0, 1.0]),
+    )
+    q_wxyz = as_2dtensor([[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]])
+    q_xyzw = quat_wxyz_to_xyzw(q_wxyz)
+    torch.testing.assert_close(
+        q_xyzw, as_2dtensor([[2.0, 3.0, 4.0, 1.0], [6.0, 7.0, 8.0, 5.0]])
+    )
+    # the two reorders are exact inverses (batched)
+    torch.testing.assert_close(quat_xyzw_to_wxyz(q_xyzw), q_wxyz)
+    torch.testing.assert_close(quat_wxyz_to_xyzw(quat_xyzw_to_wxyz(q_wxyz)), q_wxyz)
