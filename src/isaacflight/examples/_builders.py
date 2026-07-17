@@ -47,6 +47,8 @@ def make_env_cfg(
     env_cfg.max_thrust = cfg.env.max_thrust  # optional max-thrust override
     env_cfg.dr_max_thrust = cfg.env.dr_max_thrust  # per-env motor DR bands
     env_cfg.dr_tau = cfg.env.dr_tau
+    env_cfg.action_mode = cfg.env.action_mode  # "rotor" | "ctbr"
+    env_cfg.ctbr_rate_max = cfg.env.ctbr_rate_max
     # Slung rig + wind: the payload task cannot fly without its rig, so it is
     # force-enabled; the wind fields assemble a WindCfg (speed band -> per-episode
     # steady speed + heading DR via WindField.reset).

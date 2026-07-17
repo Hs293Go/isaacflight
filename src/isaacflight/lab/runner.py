@@ -19,6 +19,8 @@ lives only in the `LockstepRunner`.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from isaaclab.assets import Articulation, ArticulationCfg
 from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg
 from isaaclab.scene import InteractiveSceneCfg
@@ -27,7 +29,13 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 import torch
 
-from isaacflight import Actuation, so3
+from isaacflight import (
+    Actuation,
+    InertialProperties,
+    PinvAllocator,
+    RateController,
+    so3,
+)
 from isaacflight.airframe import build_quadrotor, load_airframe
 from isaacflight.assets import asset_path
 from isaacflight.lab.slung import author_slung_rig
@@ -38,6 +46,7 @@ from isaacflight.task import TaskFactory
 from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
 _RACER_USD = str(asset_path("racer.usd"))
+_GRAVITY = 9.81  # [m/s^2] -- the CTBR hover-thrust normalization
 
 
 @configclass
@@ -66,6 +75,11 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     # custom (not part of DirectRLEnvCfg)
     task_factory: TaskFactory | None = None  # (num_envs, device) -> Task (required)
     spawn_noise: float = 0.3  # uniform +/- box around the init pose [m]
+    # Action mode: "rotor" (per-rotor commands, the racing default) | "ctbr"
+    # (collective thrust + body rates through the kernel RateController -- the
+    # drone-agnostic mode matching an autopilot's offboard body-rate interface).
+    action_mode: Literal["rotor", "ctbr"] = "rotor"
+    ctbr_rate_max: float = 3.0  # |body-rate setpoint| ceiling [rad/s] (ctbr only)
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
     plant: str = ""  # override the airframe motor: "" (spec) | "linear" | "classical"
     max_thrust: float = 0.0  # override per-rotor max thrust [N] (0 = spec)
@@ -114,7 +128,12 @@ class LabVectorizedEnv(DirectRLEnv):
             af.motor.kind = "lagged" if cfg.plant == "classical" else "instant"
         if cfg.max_thrust:  # a fixed override wins over a twr spec
             af.motor.max_thrust, af.motor.twr = cfg.max_thrust, None
-        cfg.action_space = len(af.rotor_x)  # one command per rotor, from the spec
+        if cfg.action_mode not in {"rotor", "ctbr"}:
+            raise ValueError(
+                f"unknown action_mode '{cfg.action_mode}' (use 'rotor' | 'ctbr')"
+            )
+        # ctbr: [thrust, p, q, r]; rotor: one command per rotor, from the spec
+        cfg.action_space = 4 if cfg.action_mode == "ctbr" else len(af.rotor_x)
         super().__init__(cfg, render_mode, **kw)
         dev = self.device
         # Mass accounting, read live from PhysX (provenance): the rig links must NOT
@@ -152,6 +171,24 @@ class LabVectorizedEnv(DirectRLEnv):
         self._dr = None
         if cfg.dr_max_thrust or cfg.dr_tau:
             self._dr = MotorDRConfig(max_thrust=cfg.dr_max_thrust, tau=cfg.dr_tau)
+        self._rate_ctl = None
+        if cfg.action_mode == "ctbr":
+            # Rate loop over the geometry's allocation; torque via the LIVE PhysX
+            # inertia (provenance). Saturation is explicit at the allocator (the
+            # motor's ceiling), not just downstream in the command clamp.
+            bid = self._robot.find_bodies("body")[0][0]
+            inertia = (
+                self._robot.root_physx_view
+                .get_inertias()[0, bid]
+                .reshape(3, 3)
+                .diagonal()
+            )
+            self._ctbr_inertial = InertialProperties(
+                mass=torch.tensor(self.drone_mass), inertia=inertia
+            ).to(dev)
+            rx, ry = self._quad.rotor_offsets
+            alloc = PinvAllocator(rx, ry, thrust_max=self._quad._motor.max_thrust)
+            self._rate_ctl = RateController(alloc).to(dev)
 
     @property
     def task(self):
@@ -185,9 +222,25 @@ class LabVectorizedEnv(DirectRLEnv):
     def _apply_action(self):
         # Force-at-links: per-rotor thrust at the rotor links (PhysX forms r x F) + the
         # yaw couple on the body -- favored over the deprecated lumped mixing.
-        thrust, yaw = self._quad.thrusts(self._actions, self.cfg.sim.dt)
+        cmds = self._actions
+        ctbr_yaw_torque = None
+        if self._rate_ctl is not None:
+            # ctbr: [thrust_n, p, q, r] -> rate loop -> rotor commands. Thrust is
+            # normalized as fraction-of-hover (action 0 = m*g -- the drone-agnostic
+            # scaling knob, recorded in the export manifest); rates scale to the
+            # ceiling. The motor's inverse curve keeps `thrusts` the one authority
+            # (lag / DR still shape what results).
+            s = self._vehicle.read_state()
+            collective = (self._actions[:, 0] + 1.0) * (self.drone_mass * _GRAVITY)
+            rate_sp = self._actions[:, 1:] * self.cfg.ctbr_rate_max
+            act = self._rate_ctl.actuation(
+                s.angular_velocity, collective, rate_sp, self._ctbr_inertial
+            )
+            cmds = self._quad.command_for(act.rotor_thrust)
+            ctbr_yaw_torque = act.body_torque[:, 2]
+        thrust, yaw = self._quad.thrusts(cmds, self.cfg.sim.dt)
         body_torque = torch.zeros((self.num_envs, 3), device=thrust.device)
-        body_torque[:, 2] = yaw
+        body_torque[:, 2] = yaw if ctbr_yaw_torque is None else yaw + ctbr_yaw_torque
         body_force, payload_force = self._environment_forces()
         self._vehicle.apply_actuation(
             Actuation(

@@ -40,6 +40,8 @@ class EnvCfg:
     max_thrust: float = 0.0  # override the airframe's per-rotor max thrust [N] (0=spec)
     dr_max_thrust: float = 0.0  # per-env motor-DR band (0 = off), e.g. 0.1 = +/-10%
     dr_tau: float = 0.0  # per-env motor time-constant band (classical plant only)
+    action_mode: str = "rotor"  # "rotor" (per-rotor) | "ctbr" (thrust + body rates)
+    ctbr_rate_max: float = 3.0  # |body-rate setpoint| ceiling [rad/s] (ctbr only)
     # Slung rig + wind (isaacflight.payload / .wind). task=payload_track force-enables
     # the rig; `payload=true` composes it under any other task (hover-with-payload).
     payload: bool = False  # compose the PayloadCfg-default rig onto the craft

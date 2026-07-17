@@ -26,6 +26,7 @@ from isaacflight.classical_gnc.controller import (
 from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
 from isaacflight.classical_gnc.pid_controller import PIDController, PIDControllerCfg
 from isaacflight.classical_gnc.pinv_allocator import PinvAllocator
+from isaacflight.classical_gnc.rate_controller import RateController
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
 from isaacflight.payload import PayloadCfg
 from isaacflight.quadrotor import BodyDrag, Quadrotor
@@ -83,6 +84,7 @@ __all__ = [
     "Quadrotor",
     "QuadrotorControlSetpoint",
     "QuadrotorController",
+    "RateController",
     "Runner",
     "Sensor",
     "State",

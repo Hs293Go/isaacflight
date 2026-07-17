@@ -16,6 +16,7 @@ from isaacflight import (
     ClassicalControllerBackend,
     InertialProperties,
     PinvAllocator,
+    RateController,
     State,
     Wrench,
 )
@@ -181,6 +182,18 @@ def test_set_reference_feed_forward_and_hold_semantics():
     assert torch.allclose(held, torch.full((2,), 4 * _MASS * _G / 4), atol=1e-5)
 
 
+def test_to_moves_the_whole_device_chain():
+    """`.to()` must reach the injected allocator -- the mixer left on CPU under CUDA
+    states was a live-sim crash the all-CPU suite never sees; `meta` stands in."""
+    ctl = _controller().to("meta")
+    assert ctl._ctrl.kp.device.type == "meta"
+    assert ctl._ctrl._alloc._inv_mix3.device.type == "meta"
+    assert ctl._inertial.mass.device.type == "meta"
+    rc = RateController(PinvAllocator(_RX, _RY)).to("meta")
+    assert rc.kw.device.type == "meta"
+    assert rc._alloc._inv_mix3.device.type == "meta"
+
+
 # --- the Wrench layer: PinvAllocator + RateController (the CTBR inner loop) ---
 
 
@@ -209,3 +222,58 @@ def test_pinv_allocator_splits_collective_and_clamps_at_bounds():
         )
         >= 0.0
     )
+
+
+def test_rate_controller_hover_allocation_and_axis_response():
+    """Zero rate error splits the collective evenly; rate errors load the right axes."""
+    rc = RateController(PinvAllocator(_RX, _RY))
+    omega = torch.zeros(2, 3)
+    inertial = _inertial()
+    hold = rc.actuation(omega, torch.full((2,), 4.0), torch.zeros(2, 3), inertial)
+    assert torch.allclose(hold.rotor_thrust, torch.full((2, 4), 1.0), atol=1e-6)
+    assert torch.allclose(hold.body_torque, torch.zeros(2, 3), atol=1e-8)
+    # +roll-rate setpoint -> +x torque -> the +y (left, _RY > 0) rotors load up
+    roll = rc.actuation(
+        omega,
+        torch.full((2,), 4.0),
+        torch.tensor([[1.0, 0.0, 0.0]]).expand(2, 3),
+        inertial,
+    )
+    assert (roll.rotor_thrust[:, 2:] > roll.rotor_thrust[:, :2]).all()
+    # +yaw-rate setpoint -> a pure body-z couple, NO rotor differential
+    yaw = rc.actuation(
+        omega,
+        torch.full((2,), 4.0),
+        torch.tensor([[0.0, 0.0, 1.0]]).expand(2, 3),
+        inertial,
+    )
+    assert float(yaw.body_torque[0, 2]) > 0.0
+    assert torch.allclose(yaw.rotor_thrust, torch.full((2, 4), 1.0), atol=1e-6)
+
+
+def test_rate_controller_torque_is_inertia_scaled_plus_gyroscopic():
+    """Tracked spin (sp == omega) leaves exactly the omega x (I omega) feed-forward."""
+    inertia = torch.tensor([0.0025, 0.005, 0.004])  # deliberately non-isotropic
+    rc = RateController(PinvAllocator(_RX, _RY))
+    omega = torch.tensor([[0.5, -0.3, 0.8]])
+    act = rc.actuation(omega, torch.full((1,), 4.0), omega.clone(), _inertial(inertia))
+    want = torch.cross(omega, inertia * omega, dim=-1)[0]
+    rx, ry = torch.tensor(_RX), torch.tensor(_RY)
+    tau_x = (ry * act.rotor_thrust).sum(dim=-1)  # reconstruct from the allocation
+    tau_y = (-rx * act.rotor_thrust).sum(dim=-1)
+    assert torch.allclose(tau_x[0], want[0], atol=1e-6)
+    assert torch.allclose(tau_y[0], want[1], atol=1e-6)
+    assert torch.allclose(act.body_torque[0, 2], want[2], atol=1e-6)
+    # the allocation preserves the commanded collective
+    assert torch.allclose(act.rotor_thrust.sum(dim=-1), torch.tensor([4.0]), atol=1e-5)
+
+
+def test_rate_controller_torque_is_linear_in_live_inertia():
+    """Per-call InertialProperties: doubling inertia doubles the corrective torque."""
+    rc = RateController(PinvAllocator(_RX, _RY))
+    omega = torch.zeros(1, 3)
+    sp = torch.tensor([[0.0, 0.0, 2.0]])  # yaw-rate step: torque shows up on body-z
+    tau1 = rc.actuation(omega, torch.ones(1), sp, _inertial()).body_torque[0, 2]
+    doubled = tuple(2.0 * i for i in _INERTIA)
+    tau2 = rc.actuation(omega, torch.ones(1), sp, _inertial(doubled)).body_torque[0, 2]
+    assert torch.allclose(tau2, 2.0 * tau1, atol=1e-7)
