@@ -211,6 +211,27 @@ def test_motor_dr_randomizes_per_env_within_bands():
         bare.randomize(None, cfg)
 
 
+def test_lagged_motor_matches_the_closed_form_lag():
+    """Exact ZOH: after k held steps, w == u + (w0 - u) * exp(-k*dt/tau), any dt/tau.
+
+    The dt/tau = 5.0 case is the discriminator: explicit Euler overshoots to the
+    clamp there (w -> 1.0 exactly), while the exact update lands on the closed form
+    -- the property that lets a micro motor's tau ~ dt integrate at any physics dt.
+    """
+    import math
+
+    for dt, tau, steps in ((0.01, 0.03, 7), (0.002, 0.012, 7), (0.01, 0.002, 1)):
+        m = LaggedMotor(
+            4.6, num_envs=1, n_rotors=1, device="cpu", tau_inc=tau, tau_dec=tau
+        )
+        thrust = None
+        for _ in range(steps):  # throttle 1.0, held (action +1)
+            thrust, _ = m.step(torch.ones(1, 1), dt)
+        w_want = 1.0 + (0.5 - 1.0) * math.exp(-steps * dt / tau)
+        assert torch.allclose(m._w, torch.full((1, 1), w_want), atol=1e-6)
+        assert torch.allclose(thrust, torch.full((1, 1), 4.6 * w_want**2), atol=1e-5)
+
+
 def test_motor_dr_tau_band_changes_lag_rate():
     """A larger tau scale lags harder: less spin gained in one step."""
     from isaacflight.motor import LaggedMotor, MotorDRConfig

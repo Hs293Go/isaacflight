@@ -126,6 +126,10 @@ class LaggedMotor(Motor):
     `thrust = max_thrust * w**2` (quadratic curve -> hover at w=0.5, i.e. action 0).
     The rotor angular acceleration `dW` gives the reaction torque `i_rotor * dW`.
     Defaults are symmetric (`tau_inc == tau_dec`) -- the validated classical plant.
+
+    The lag is integrated with the exact ZOH discretization
+    `w += (throttle - w) * (1 - exp(-dt/tau))`, so any tau is resolved at any physics
+    dt (a micro motor's tau ~ dt breaks explicit Euler; this never can).
     """
 
     def __init__(
@@ -169,8 +173,10 @@ class LaggedMotor(Motor):
         throttle = 0.5 * (action + 1.0)  # [-1, 1] -> [0, 1]
         tau = torch.where(throttle >= self._w, self._tau_inc, self._tau_dec)
         tau *= self._tau_scale  # per-env DR (ones until randomized)
-        d_w = (throttle - self._w) / tau  # normalized rate
-        self._w = torch.clamp(self._w + dt * d_w, 0.0, 1.0)
+        # Exact ZOH step of dw = (throttle - w)/tau (see class docstring).
+        w_new = self._w + (throttle - self._w) * (1.0 - torch.exp(-dt / tau))
+        d_w = (w_new - self._w) / dt  # per-step mean rate: the reaction impulse / dt
+        self._w = torch.clamp(w_new, 0.0, 1.0)
         thrust = self.max_thrust * self._w**2
         if self._thrust_scale is not None:
             thrust *= self._thrust_scale  # per-env DR
