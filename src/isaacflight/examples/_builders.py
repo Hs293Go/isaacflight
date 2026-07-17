@@ -49,6 +49,8 @@ def make_env_cfg(
     env_cfg.dr_tau = cfg.env.dr_tau
     env_cfg.action_mode = cfg.env.action_mode  # "rotor" | "ctbr"
     env_cfg.ctbr_rate_max = cfg.env.ctbr_rate_max
+    env_cfg.latency_steps_lo = cfg.env.latency_lo  # action-transport delay band
+    env_cfg.latency_steps_hi = cfg.env.latency_hi
     # Slung rig + wind: the payload task cannot fly without its rig, so it is
     # force-enabled; the wind fields assemble a WindCfg (speed band -> per-episode
     # steady speed + heading DR via WindField.reset).

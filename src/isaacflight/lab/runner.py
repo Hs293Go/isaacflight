@@ -30,6 +30,7 @@ from isaaclab.utils import configclass
 import torch
 
 from isaacflight import (
+    ActionDelay,
     Actuation,
     InertialProperties,
     PinvAllocator,
@@ -80,6 +81,10 @@ class LabVectorizedEnvCfg(DirectRLEnvCfg):
     # drone-agnostic mode matching an autopilot's offboard body-rate interface).
     action_mode: Literal["rotor", "ctbr"] = "rotor"
     ctbr_rate_max: float = 3.0  # |body-rate setpoint| ceiling [rad/s] (ctbr only)
+    # Per-env action-transport latency [physics steps], resampled per episode in
+    # [lo, hi]; hi=0 = off. A real offboard loop (ROS 2 + DDS + PX4) is 5-20 ms.
+    latency_steps_lo: int = 0
+    latency_steps_hi: int = 0
     airframe: str = "sourceone_racer"  # conf/airframe/<name>.yaml (USD + geometry)
     plant: str = ""  # override the airframe motor: "" (spec) | "linear" | "classical"
     max_thrust: float = 0.0  # override per-rotor max thrust [N] (0 = spec)
@@ -189,6 +194,15 @@ class LabVectorizedEnv(DirectRLEnv):
             rx, ry = self._quad.rotor_offsets
             alloc = PinvAllocator(rx, ry, thrust_max=self._quad._motor.max_thrust)
             self._rate_ctl = RateController(alloc).to(dev)
+        self._delay = None
+        if cfg.latency_steps_hi > 0:
+            self._delay = ActionDelay(
+                self.num_envs,
+                cfg.action_space,
+                cfg.latency_steps_lo,
+                cfg.latency_steps_hi,
+                dev,
+            )
 
     @property
     def task(self):
@@ -215,6 +229,8 @@ class LabVectorizedEnv(DirectRLEnv):
     # ------------------------------------------------------------- step pipeline
     def _pre_physics_step(self, actions: torch.Tensor):
         self._actions = actions.clamp(-1.0, 1.0)
+        if self._delay is not None:  # the plant sees an OLDER action (transport lag)
+            self._actions = self._delay.step(self._actions)
         if self._task is not None:
             self._task.pre_step(self._vehicle.read_state())
         self._vehicle.commit_step()  # latch v_before for the accel finite-diff
@@ -327,3 +343,5 @@ class LabVectorizedEnv(DirectRLEnv):
             root[:, :3] += self.scene.env_origins[env_ids] + noise
             self._robot.write_root_pose_to_sim(root[:, :7], env_ids)
             self._robot.write_root_velocity_to_sim(root[:, 7:], env_ids)
+        if self._delay is not None:  # fresh episode: zero history, redraw the delay
+            self._delay.reset(env_ids)

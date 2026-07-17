@@ -27,6 +27,7 @@ from isaacflight.classical_gnc.eskf import Eskf, EskfConfig
 from isaacflight.classical_gnc.pid_controller import PIDController, PIDControllerCfg
 from isaacflight.classical_gnc.pinv_allocator import PinvAllocator
 from isaacflight.classical_gnc.rate_controller import RateController
+from isaacflight.latency import ActionDelay
 from isaacflight.motor import InstantMotor, LaggedMotor, Motor, MotorDRConfig
 from isaacflight.payload import PayloadCfg
 from isaacflight.quadrotor import BodyDrag, Quadrotor
@@ -52,6 +53,7 @@ from isaacflight.vehicle import Vehicle
 from isaacflight.wind import WindCfg, WindField, quadratic_drag
 
 __all__ = [
+    "ActionDelay",
     "Actuation",
     "Allocator",
     "Backend",
