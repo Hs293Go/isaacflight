@@ -26,6 +26,7 @@ from pathlib import Path
 import sys
 from typing import TYPE_CHECKING
 
+from isaacflight.examples.hover_task import HoverTask
 from isaacflight.examples.race_task import (
     DEFAULT_GATE_POS,
     DEFAULT_GATE_YAW,
@@ -64,11 +65,18 @@ def _payload_factory(cfg: DictConfig) -> TaskFactory:
     return lambda n, d: PayloadTrackTask(n, d, cable_length=length)
 
 
+def _hover_factory(cfg: DictConfig) -> TaskFactory:
+    """HoverTask at its default target (the deploy lane's reference problem)."""
+    _ = cfg
+    return HoverTask
+
+
 # The in-tree reference tasks. Downstream tasks do NOT go here -- they resolve by
 # `module:attr` or the task dir; the kernel itself never names tasks.
 BUILTIN_TASKS: dict[str, object] = {
     "race": _race_factory,
     "payload_track": _payload_factory,
+    "hover": _hover_factory,
 }
 
 
