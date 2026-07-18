@@ -65,6 +65,7 @@ class AgentCfg:
     save_interval: int = 50
     learning_rate: float = 3.0e-4
     gamma: float = 0.999
+    entropy_coef: float = 0.0  # exploration floor (the hover recipe uses 0.005)
     obs_normalization: bool = False  # rsl_rl running-mean obs norm (actor+critic)
     resume: str | None = None  # checkpoint .pt to resume from (model + optimizer +
     #   obs-norm state all restore; iteration numbering continues); None = fresh
