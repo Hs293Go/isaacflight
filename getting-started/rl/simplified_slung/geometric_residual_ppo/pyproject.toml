@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geometric-ppo"
+version = "0.1.0"
+description = "Residual PPO with domain randomization for the Automatica multi-UAV geometric controller"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "gymnasium>=1.0,<2",
+    "stable-baselines3>=2.6,<3",
+    "tensorboard>=2.15",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["geometric_ppo*", "paper_sim*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

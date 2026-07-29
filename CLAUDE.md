@@ -102,6 +102,45 @@ DirectRLEnv + batch-native tensor API). Read this before editing.
     - rotor forces → body wrench by crossing moment arms: `cross(r, F)`, `sum(rx*thrust)`
     - `quat_multiply(q, angle_axis_to_quat(omega * dt))` advancing the TRUE attitude
 
+## SITL / PX4 offboard paths — don't conflate these
+
+Two distinct PX4 OFFBOARD paths coexist; see `AGENTS.md` and
+`docs/sitl_integration.md` for the full message flow:
+
+- `isaacflight/examples/sitl_offboard.py` is the built-in MAVLink demo —
+  position/body-rate setpoints only, no direct motor control.
+- `isaacflight-sitl-launch --agent` runs the passive Isaac↔PX4 HIL plant + the
+  Micro XRCE-DDS Agent; an external ROS 2 controller (`apl20_ros/autopilot_node`,
+  intentionally outside this repo) publishes PX4 `ActuatorMotors` in OFFBOARD
+  mode, gated by PX4's own arm/saturation logic.
+- The external-DDS path needs Pegasus HIL **non-lockstep** mode — a DDS
+  OFFBOARD transition can pause one PX4 actuator cycle, and synchronous
+  lockstep then deadlocks waiting for the reply. Keep lockstep enabled for the
+  PX4-owned examples; disable it only for this wall-clock external-controller
+  path.
+
+## Research prototypes (analytical, outside the kernel)
+
+`getting-started/rl/` holds staged PPO research confined outside the
+kernel/lab/examples layers — never move an analytic plant from here into
+shipped code (see the "Never ship an analytic simulation plant" rule below).
+Read the directory's own `PROGRESS.md`/`README.md` before changing it:
+
+- `simplified_slung/`: the analytical, torch-batched variable-length
+  single-drone slung-load PPO experiment (tracks
+  `/home/longhao/source/JGCD-paper-longhao/support_document.tex`).
+- `simplified_slung/geometric_residual_ppo/`: a bounded PPO residual on top of
+  a nominal multi-UAV (`N=3`) geometric tracking controller for a
+  cable-suspended rigid-body payload (`paper_sim` derivation lives in the
+  sibling `automatica_simulation` checkout). Zero action recovers the nominal
+  controller exactly; current work randomizes payload mass/inertia per
+  episode and is mid-stability-tuning (see its `PROGRESS.md`/`TESTING_PLAN.md`
+  entries) — not yet a validated result.
+- `x650_variable_slung/`: the first Isaac/PhysX migration of the variable-length
+  slung-load system (real X650 USD, PhysX prismatic winch, rsl_rl PPO). See
+  `docs/slung-load/ppo-training-and-simulation.md` for the reproduction path and
+  valid-checkpoint provenance.
+
 ## Code quality
 
 - Match surrounding idiom/comment density. Docstrings on public functions; google style.

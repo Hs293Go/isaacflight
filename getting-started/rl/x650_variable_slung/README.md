@@ -53,6 +53,25 @@ MPLCONFIGDIR=/tmp/matplotlib env -u PYTHONPATH \
   train_out/x650_variable_slung_circle_v4_upright_continue/circle_rollout.png
 ```
 
+Show the trained policy flying 16 high-fidelity X650 payload rigs in parallel in
+the live RTX viewport with:
+
+```bash
+env -u PYTHONPATH OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python -u \
+  getting-started/rl/x650_variable_slung/evaluate.py \
+  train_out/x650_variable_slung_circle_v4_upright_continue/model_598.pt \
+  --device cuda:0 --num_envs 16 --steps 10000 --trajectory circle
+```
+
+The window opens on an automatically framed grid and draws the orange payload
+reference in every environment. This is the same batched PhysX plant and policy
+used for evaluation, including the authored X650, moving propellers, two rigid
+cable rods, active prismatic winch, and payload. Keep the showcase batch modest
+(about 9--25 environments); use the 1024-environment headless command above for
+PPO training. A viewport recording therefore demonstrates the parallel policy
+rollout honestly, while the training claim should be captioned separately as
+"PPO trained with 1024 parallel environments."
+
 Use `--trajectory tilted_figure8` for the level-drone figure-eight reference.
 Checkpoints default to `train_out/x650_variable_slung_circle/`. The external X650
 USD remains owned by the Pegasus checkout and is not modified; set

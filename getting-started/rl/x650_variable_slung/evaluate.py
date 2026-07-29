@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 from isaaclab.app import AppLauncher
@@ -29,6 +30,9 @@ from isaaclab_rl.rsl_rl import (  # noqa: E402
     RslRlPpoAlgorithmCfg,
     RslRlVecEnvWrapper,
 )
+from isaacsim.core.utils.prims import define_prim, get_prim_at_path  # noqa: E402
+from isaacsim.core.utils.stage import get_current_stage  # noqa: E402
+from pxr import Gf, UsdGeom  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 import torch  # noqa: E402
 
@@ -36,11 +40,46 @@ from isaacflight import VariableLengthPayloadCfg  # noqa: E402
 from isaacflight.examples.x650_slung_task import (  # noqa: E402
     VariableCableTaskCfg,
     VariableCableTrackTask,
+    variable_cable_reference,
 )
 from isaacflight.lab.x650_slung_env import (  # noqa: E402
     X650VariableSlungEnv,
     X650VariableSlungEnvCfg,
 )
+
+_PATH_MARKERS = 64
+
+
+class _ShowcaseEnv(X650VariableSlungEnv):
+    """Windowed eval with the payload reference drawn in every environment."""
+
+    def _setup_scene(self):
+        super()._setup_scene()
+        stage = get_current_stage()
+        phase = torch.linspace(
+            0.0,
+            2.0 * math.pi,
+            _PATH_MARKERS + 1,
+            device=self.device,
+        )[:-1]
+        reference = variable_cable_reference(phase, self.task.cfg)
+        points = reference.position.detach().cpu().tolist()
+        color = Gf.Vec3f(0.95, 0.45, 0.08)
+        for env_index, origin in enumerate(
+            self.scene.env_origins.detach().cpu().tolist()
+        ):
+            path = f"/World/reference_paths/env_{env_index}"
+            define_prim(path, "Xform")
+            xform = UsdGeom.Xformable(get_prim_at_path(path))
+            xform.AddTranslateOp().Set(Gf.Vec3d(*origin))
+            for marker_index, point in enumerate(points):
+                marker = UsdGeom.Sphere.Define(
+                    stage, f"{path}/marker_{marker_index}"
+                )
+                marker.CreateRadiusAttr(0.025)
+                marker.CreateDisplayColorAttr([color])
+                UsdGeom.Xformable(marker).AddTranslateOp().Set(Gf.Vec3d(*point))
+
 
 cfg = X650VariableSlungEnvCfg()
 cfg.scene.num_envs = args.num_envs
@@ -65,6 +104,13 @@ task_cfg = VariableCableTaskCfg(trajectory=args.trajectory)
 cfg.task_factory = lambda n, d: VariableCableTrackTask(
     n, d, dt=cfg.sim.dt * cfg.decimation, cfg=task_cfg
 )
+
+# Frame the full environment grid for the live RTX showcase. Headless evaluation
+# uses the same camera values harmlessly, but skips the reference-path furniture.
+cols = math.ceil(math.sqrt(args.num_envs))
+reach = (cols - 1) / 2.0 * cfg.scene.env_spacing + task_cfg.radius + 2.0
+cfg.viewer.eye = (-1.1 * reach, -1.1 * reach, 0.8 * reach + 3.0)
+cfg.viewer.lookat = (0.0, 0.0, task_cfg.altitude + 0.5)
 
 agent_cfg = RslRlOnPolicyRunnerCfg(
     seed=42,
@@ -98,7 +144,8 @@ agent_cfg = RslRlOnPolicyRunnerCfg(
     ),
 )
 
-raw = X650VariableSlungEnv(cfg)
+env_type = X650VariableSlungEnv if args.headless else _ShowcaseEnv
+raw = env_type(cfg)
 env = RslRlVecEnvWrapper(raw)
 runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=args.device)
 runner.load(args.checkpoint, load_optimizer=False)

@@ -390,6 +390,60 @@ IsaacFlight-SlungLoad/
 └── provenance/
 ```
 
+### Exact folder mapping
+
+Use one subdirectory per run under both `checkpoints/` and `plots/`. The folder
+name must match the original directory under `train_out/`:
+
+```text
+checkpoints/
+├── simplified_slung_first/
+│   ├── model_308.pt
+│   └── events.out.tfevents.*
+├── full_slung_first/
+│   ├── model_656.pt
+│   └── events.out.tfevents.*
+├── x650_variable_slung_circle_v4_upright/
+│   └── model_299.pt
+├── x650_variable_slung_circle_v4_upright_continue/
+│   └── model_598.pt
+└── payload/                         # after fixed-length training
+    ├── model_<final>.pt
+    └── run_cfg.yaml                 # required by slung_eval
+
+plots/
+├── simplified_slung_first/
+│   ├── circle_rollout.png
+│   └── tilted_figure8_level_drone_rollout.png
+├── full_slung_first/
+│   ├── full_circle_rollout.png
+│   └── tilted_figure8_level_drone_rollout.png
+├── x650_variable_slung_circle_v4_upright_continue/
+│   └── circle_rollout.png
+└── payload/                         # when generated
+    ├── slung.npz
+    └── slung.gif
+```
+
+The five top-level folders mean:
+
+| Google Drive folder | Put these files here |
+| --- | --- |
+| `checkpoints/` | PPO weights (`model_*.pt`), `run_cfg.yaml`, and optional TensorBoard `events.out.tfevents.*` files |
+| `plots/` | Evaluation figures (`*.png`), animations (`*.gif`), and saved rollout data (`*.npz`) |
+| `assets/` | `x650.usd`, the propeller test report, and any other external vehicle or motor-identification data |
+| `derivation/` | `support_document.tex`, its PDF, `main.tex`, `literature.bib`, and related mathematical derivation material |
+| `provenance/` | Git bundles, commit IDs, `isaacflight.diff`, Python package list, GPU report, and checksums |
+
+To restore a run, copy both matching subdirectories back into the same local run
+directory. For example, restore
+`checkpoints/x650_variable_slung_circle_v4_upright_continue/*` and
+`plots/x650_variable_slung_circle_v4_upright_continue/*` into
+`train_out/x650_variable_slung_circle_v4_upright_continue/`. The analytical and
+X650 scripts can also load a `.pt` from any explicitly supplied path. The
+fixed-length `slung_eval` is stricter: keep `model_*.pt` and `run_cfg.yaml`
+together under `train_out/payload/`.
+
 ### Essential files to upload now
 
 Upload these valid model artifacts:
@@ -474,8 +528,8 @@ git -C /path/to/fsc_PegasusSimulator bundle create fsc-Pegasus-all.bundle --all
 git -C /path/to/JGCD-paper-longhao bundle create JGCD-paper-all.bundle --all
 ```
 
-Upload the three bundles under `provenance/`. Also record the exact revisions and
-machine environment:
+Upload the three bundles under `provenance/`. Record the exact revisions and
+machine environment there as well:
 
 ```bash
 git rev-parse HEAD > provenance/isaacflight_commit.txt

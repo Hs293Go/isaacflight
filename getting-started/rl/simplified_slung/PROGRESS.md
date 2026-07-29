@@ -313,3 +313,105 @@ Latest validation after the first corrected PhysX PPO run: `167 passed,
    generalize across trajectory families.
 5. Only after the analytical controller is stable, reproduce the model with an
    Isaac/PhysX rig.
+
+## Multi-UAV geometric-controller residual PPO (2026-07-19)
+
+A separate analytical experiment now lives in
+`geometric_residual_ppo/`. It preserves the nominal geometric controller and
+adds a bounded six-dimensional PPO correction to desired payload linear and
+angular acceleration before wrench allocation. The UDE is disabled and no
+disturbance is injected. True payload mass and the three principal inertias are
+sampled independently within `+/-10%` per episode while the controller retains
+its nominal model.
+
+Training resumed from a smoke checkpoint and reached `1,009,664` cumulative
+environment steps. Artifacts are under
+`train_out/geometric_residual_ppo_10pct/`. On 50 paired unseen circle episodes
+(seed range beginning at 1000), the recommended 500k checkpoint reported:
+
+- checkpoint: `checkpoints/residual_ppo_506144_steps.zip`;
+- position RMSE: `0.03709 m` PPO versus `0.18546 m` geometric baseline
+  (`80.0%` lower);
+- peak position error: `0.13506 m` versus `0.24768 m` (`45.5%` lower);
+- mean payload attitude angle: `1.6868 deg` versus `0.3940 deg` (`328%`
+  higher);
+- survival: `100%` for both controllers;
+- plot: `plots/rollout_seed_1000.png`;
+- aggregate comparison: `plots/evaluation_comparison.png`;
+- training curves: `plots/training_curves.png`.
+
+This is a position-first result, not a uniform pose-tracking improvement. The
+reward underweights attitude relative to translation, and the next run should
+increase attitude weighting or restrict the angular residual before making a
+balanced-control claim. It is also an analytical control-affine outer-loop
+experiment, not an Isaac/PhysX validation.
+
+### Safe 50-second residual redesign (2026-07-19)
+
+A 50-second fixed-seed rollout exposed sustained residual-policy oscillations:
+the geometric baseline settled near `0.01 m`, while PPO position error reached
+approximately `0.10 m` periodically and payload attitude continued oscillating.
+The residual design was therefore revised before further training:
+
+- linear and angular residual limits reduced from `2.0` to `0.5`;
+- exact first-order action filter with `0.10 s` time constant;
+- 50-second episodes and randomized circle phase without an initial position
+  discontinuity;
+- synchronized zero-residual plant used to compute a baseline-relative reward;
+- normalized action/action-rate weights increased to `0.05` and `0.10`;
+- PPO discount increased from `0.995` to `0.9995`.
+
+Seven focused tests pass. A 4,096-step smoke train and two complete 50-second
+paired rollouts also completed without termination. As expected, this barely
+trained smoke policy failed the performance gate (`+2.0%` position RMSE and
+`+407.9%` mean attitude error relative to baseline); this validates that the
+gate rejects a poor checkpoint. The predefined overnight protocol is in
+`geometric_residual_ppo/TESTING_PLAN.md` and uses three independent 600k-step
+seeds. Results must not be claimed until the aggregate paired evaluation is
+complete.
+
+### Overnight three-seed result: FAIL (2026-07-20)
+
+All three seeds (`17`, `29`, `43`) failed the predefined acceptance gate over
+the paired 50-episode evaluation:
+
+| Seed | Position change | Position wins | Attitude change | Attitude wins |
+|---|---:|---:|---:|---:|
+| 17 | -4.7% | 100.0% | +158.3% | 0.0% |
+| 29 | +3.3% | 22.0% | +660.0% | 0.0% |
+| 43 | -3.5% | 62.0% | +581.9% | 0.0% |
+
+Position is roughly flat to slightly improved, but attitude error is 158-660%
+worse than the zero-residual geometric baseline on every seed: a single shared
+action scale and cost weight across the linear and angular residual halves
+lets PPO trade attitude for position, the same asymmetry that made
+`automatica_simulation`'s L1/UDE torque channel converge slower than its force
+channel (rotational excitation is intrinsically weaker than translational
+excitation on this trajectory).
+
+`geometric_ppo/env.py`'s `RewardWeights` now penalizes the linear and angular
+residual halves independently, the attitude weight is raised `1.0 -> 4.0`, and
+`--angular-residual-limit` is cut `0.5 -> 0.15`. `run_attitude_fix.sh` reruns
+the identical three-seed/600k-step protocol with these settings under
+`train_out/geometric_residual_ppo_attitude_fix_seed<seed>/`; do not claim a
+result until that run's aggregate paired evaluation completes.
+
+### Attitude-fix rerun result: still FAIL, gap shrank ~7-8x (2026-07-20)
+
+| Seed | Position change | Position wins | Attitude change | Attitude wins |
+|---|---:|---:|---:|---:|
+| 17 | -0.3% | 38.0% | +21.8% | 0.0% |
+| 29 | -3.2% | 84.0% | +36.8% | 0.0% |
+| 43 | -9.6% | 90.0% | +23.3% | 0.0% |
+
+All three seeds still fail the gate. Attitude regression fell from `158-660%`
+to `22-37%` worse than the geometric baseline (seed 43 now individually
+passes both position checks), but attitude win-rate is still `0%` on every
+seed — the policy stopped losing by as much, it never actually wins. Splitting
+the action/reward scale by channel and raising the attitude weight was the
+right direction but is not sufficient: the residual remains a lumped
+corrector with no way to tell *why* attitude is off. The next step, not yet
+attempted, is to feed the policy an explicit fast parametric mass/inertia
+estimate (in the spirit of `automatica_simulation`'s `structured_adaptive.py`)
+as an auxiliary observation, rather than continuing to tune the attitude
+weight or angular limit as a free parameter search.
