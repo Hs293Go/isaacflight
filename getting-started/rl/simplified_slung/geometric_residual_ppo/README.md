@@ -1,5 +1,12 @@
 # Residual PPO for the multi-UAV geometric controller
 
+> **Current decision:** use the nominal geometric tracking controller. No
+> residual-PPO checkpoint passed the three-seed paired acceptance gate, so the
+> trained residual policies are research artifacts and are not approved
+> controllers. The separate measured-`d_j` gating design described below did
+> pass its three-seed analytical gate; it augments rather than replaces the
+> geometric controller.
+
 This self-contained analytical research experiment augments the nominal
 multi-UAV geometric controller with a six-dimensional residual PPO policy. It
 is intentionally confined below `getting-started/rl/simplified_slung/`; it is
@@ -111,12 +118,159 @@ raised `1.0 -> 4.0`, and the angular residual authority is cut
 Outputs land under
 `train_out/geometric_residual_ppo_attitude_fix_seed{17,29,43}/`, with an
 aggregate verdict in
-`train_out/geometric_residual_ppo_attitude_fix_summary.md`. Do not claim a
-result until that file exists and every seed's `pass` field is checked.
+`train_out/geometric_residual_ppo_attitude_fix_summary.md`. The run is complete;
+the aggregate failure is recorded below.
 
 **Result: still FAILED, but the gap shrank ~7-8x.** Attitude regression fell
 from `158-660%` to `22-37%` worse than baseline (position roughly flat to
 improved), but attitude win-rate stayed `0%` on every seed — direction
-confirmed, magnitude insufficient. See `TESTING_PLAN.md` for the full numbers
-and the recommended next step (an explicit parametric mass/inertia estimate as
-an auxiliary observation, not further weight/limit tuning).
+confirmed, magnitude insufficient. See `TESTING_PLAN.md` for the full numbers.
+The operational result is to retain the nominal geometric controller. An
+explicit parametric mass/inertia estimate could be studied later as an
+auxiliary observation, but that is optional research rather than the current
+controller selection.
+
+## Measured-`d_j` compensation gate
+
+`geometric_ppo/disturbance_env.py` is a separate experiment that does not use
+the rejected six-dimensional acceleration residual. PPO selects only one
+nonnegative compensation gate per cable. Measurements are bounded, filtered,
+rate limited, held through dropouts, and ramped in; total compensation is
+capped at 50%. Action `-1` recovers the geometric-controller baseline exactly.
+
+Train a probe with:
+
+```bash
+env -u PYTHONPATH ../../../../.venv/bin/python \
+  -m geometric_ppo.train_disturbance \
+  --device cpu --n-envs 4 --timesteps 16384 --episode-seconds 10 \
+  --output ../../../../train_out/dj_gated_ppo_probe2
+```
+
+Evaluate paired long rollouts with:
+
+```bash
+env -u PYTHONPATH ../../../../.venv/bin/python \
+  -m geometric_ppo.evaluate_disturbance \
+  ../../../../train_out/dj_gated_ppo_probe2/final_model.zip \
+  --episodes 5 --seed 2000 --episode-seconds 50 \
+  --output ../../../../train_out/dj_gated_ppo_probe2/evaluation_50s_5.json
+```
+
+The first 16,384-step CPU probe had zero failures in five unseen paired
+50-second episodes. Relative to geometric control without disturbance
+compensation, it reduced position RMS by `1.46%`, mean attitude error by
+`18.5%`, and cable-length RMS by `22.9%`, with mean compensation gate `0.230`.
+That preliminary checkpoint is superseded by the full validation below.
+
+Run the complete three-seed validation in a detached tmux session with:
+
+```bash
+tmux new-session -d -s isaacflight_dj_ppo \
+  "./run_dj_gated_validation.sh > \
+  ../../../../train_out/dj_gated_ppo_validation.log 2>&1"
+```
+
+Monitor it with:
+
+```bash
+tmux attach -t isaacflight_dj_ppo
+tail -f ../../../../train_out/dj_gated_ppo_validation.log
+```
+
+The 2026-07-29 run completed seeds `17`, `29`, and `43` at 600,000 steps each,
+followed by 50 paired unseen 50-second episodes per seed. All three passed:
+
+| Seed | Position | Position wins | Attitude | Attitude wins | Cable | Cable wins |
+|---|---:|---:|---:|---:|---:|---:|
+| 17 | -0.258% | 90% | -16.47% | 92% | -19.39% | 100% |
+| 29 | -0.240% | 92% | -13.82% | 86% | -17.55% | 100% |
+| 43 | -0.271% | 96% | -16.59% | 92% | -19.92% | 100% |
+
+The summary is `train_out/dj_gated_ppo_validation_summary.md`, and each
+`train_out/dj_gated_ppo_validation_seed<seed>/` directory contains its final
+checkpoint and paired evaluation JSON. The measured-`d_j` gate is accepted for
+the analytical plant. It is not yet validated against Isaac/PhysX, real sensor
+noise/delay, or hardware, and it does not replace the geometric controller.
+
+## Causal UDE `d_j` estimate
+
+`geometric_ppo/estimated_disturbance_env.py` removes policy access to measured
+`d_j`. Its velocity-only UDE consumes delayed/noisy payload and cable
+kinematics plus the applied control, while true disturbance remains available
+only for diagnostics. The estimate passes through the same bounded
+filter/rate/ramp/dropout chain used by the accepted measured-`d_j` experiment.
+
+A 16,384-step CPU probe passed five paired 50-second episodes with zero
+terminations: position RMSE changed by `-0.349%`, attitude error by `-18.12%`,
+and cable-length RMSE by `-22.22%`; every paired metric won all five episodes
+and the mean gate was `0.234`. The checkpoint and evaluations are under
+`train_out/dj_ude_gated_ppo_probe1/`.
+
+Reproduce the full three-seed validation in detached tmux with:
+
+```bash
+tmux new-session -d -s isaacflight_dj_ude_ppo \
+  "./run_dj_ude_validation.sh > \
+  ../../../../train_out/dj_ude_gated_ppo_validation.log 2>&1"
+```
+
+Monitor without stopping it:
+
+```bash
+tmux attach -t isaacflight_dj_ude_ppo
+tail -f ../../../../train_out/dj_ude_gated_ppo_validation.log
+```
+
+The completed run used a 40 ms causal delay, noisy velocity/rate channels, and
+2% dropout. All three 600,000-step seeds passed 50 paired unseen 50-second
+episodes with zero terminations:
+
+| Seed | Position | Position wins | Attitude | Attitude wins | Cable | Cable wins | Mean gate |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 17 | -0.243% | 90% | -15.86% | 88% | -19.35% | 100% | 0.199 |
+| 29 | -0.229% | 92% | -13.58% | 92% | -17.84% | 100% | 0.189 |
+| 43 | -0.263% | 94% | -15.52% | 92% | -20.49% | 100% | 0.212 |
+
+Outputs are under
+`train_out/dj_ude_gated_ppo_validation_seed{17,29,43}/`, with the aggregate
+verdict in `train_out/dj_ude_gated_ppo_validation_summary.md`. This accepts the
+causal estimator plus bounded gate only for the analytical synthetic-sensor
+model. It is not Isaac/PhysX, flight-computer timing, or hardware evidence.
+
+## Non-reduced physical lift/attitude gate
+
+Use `--disturbance-source ude-physical` to replace the control-affine plant
+with recovered per-UAV lift vectors and geometric SO(3) attitude realization.
+The policy interface, causal UDE, compensation bounds, and minimum-action
+fallback remain unchanged.
+
+The nominal realization is stable, but the full 10% payload mass/inertia
+distribution is not: two hard seeds fail at 5.1-5.6 seconds even after
+inner-loop gain sweeps and bounded payload `d_p`/`d_r` cancellation. Those
+seeds survive at 2% and fail at 5% around 8.3 seconds. Do not interpret the
+10% termination as a PPO exploration problem.
+
+The accepted control-affine checkpoint was safe but failed performance
+zero-shot at 2% over five paired 10-second episodes: position `-1.484%`,
+attitude `+0.185%`, and cable `+6.497%`, with zero terminations.
+
+The first 8,192-step physical-specific PPO probe also failed its paired gate:
+position improved `2.763%`, but attitude worsened `0.514%` and cable RMSE
+worsened `7.753%`. A second 8,192-step probe used
+`--disturbance-source ude-physical-channels` to give PPO separate transverse
+and parallel gates per cable. Its safe-centered action mapping makes every
+nonpositive action exact fallback and requires a positive action to opt in.
+The learned policy selected an almost-zero mean gate (`4.12e-5`) and was
+indistinguishable from fallback: position `+0.000021%`, attitude `-0.000093%`,
+and cable `+0.001784%`. It also failed the win-rate/non-regression gate.
+
+Completed artifacts are:
+
+- `train_out/dj_ude_physical_ppo_probe1/`;
+- `train_out/dj_ude_physical_channels_ppo_probe1/`.
+
+Do not start a long physical PPO run. The geometric fallback must first be made
+robust to the original 10% payload mass/inertia distribution; the measured hard
+seeds survive at 2% but fail from 5% upward. This is still an analytical
+non-reduced gate, not an Isaac/PhysX result.

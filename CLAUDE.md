@@ -133,9 +133,34 @@ Read the directory's own `PROGRESS.md`/`README.md` before changing it:
   a nominal multi-UAV (`N=3`) geometric tracking controller for a
   cable-suspended rigid-body payload (`paper_sim` derivation lives in the
   sibling `automatica_simulation` checkout). Zero action recovers the nominal
-  controller exactly; current work randomizes payload mass/inertia per
-  episode and is mid-stability-tuning (see its `PROGRESS.md`/`TESTING_PLAN.md`
-  entries) — not yet a validated result.
+  controller exactly. The nominal geometric tracking controller is the current
+  required controller: both three-seed residual-PPO designs failed the paired
+  acceptance gate because they degraded payload attitude, so no residual
+  acceleration-residual checkpoint is approved for use. A separate measured-
+  `d_j` design lets PPO gate only a filtered, rate-limited compensation term
+  capped at 50%, with minimum action recovering the nominal controller. Its
+  three independent 600k-step runs all passed the paired 50-episode/50-second
+  analytical gate, improving position, attitude, and cable length without a
+  safety termination. It is the accepted analytical disturbance augmentation;
+  the geometric controller remains the controller and fallback. This is not an
+  Isaac/PhysX or hardware validation. A next-fidelity candidate replaces direct
+  `d_j` access with a causal velocity-only UDE under 40 ms delay, noisy rate
+  channels, and dropouts. Its full three-seed 600k-step validation also passed
+  all 50-paired-episode gates with zero terminations and improvements in every
+  mean metric. The estimator-based bounded gate is accepted only for the
+  analytical synthetic-sensor model; it is not an Isaac/PhysX,
+  flight-computer-timing, or hardware result (see `PROGRESS.md` and
+  `TESTING_PLAN.md`).
+  A following non-reduced analytical gate recovers physical per-UAV lift and
+  simulates the SO(3) attitude inner loops. It is nominally stable, but the
+  current geometric realization survives the tested hard seeds only through
+  2% payload mass/inertia uncertainty; 5-10% remains an explicit robustness
+  failure. Two short physical-specific PPO probes at 2% failed the paired
+  performance gate: the shared-gate policy traded improved position for worse
+  attitude/cable error, and a split transverse/parallel policy learned to opt
+  out with an almost-zero gate. Do not run long physical PPO until the
+  geometric fallback is robust over the original 10% payload distribution.
+  Do not claim this intermediate plant as Isaac/PhysX.
 - `x650_variable_slung/`: the first Isaac/PhysX migration of the variable-length
   slung-load system (real X650 USD, PhysX prismatic winch, rsl_rl PPO). See
   `docs/slung-load/ppo-training-and-simulation.md` for the reproduction path and

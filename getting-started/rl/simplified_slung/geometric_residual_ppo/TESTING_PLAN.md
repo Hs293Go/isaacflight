@@ -1,5 +1,47 @@
 # Safe residual PPO overnight testing plan
 
+## Final disposition
+
+Use the nominal geometric tracking controller. Both residual-PPO protocols
+below failed the unchanged acceptance criteria, and no trained residual
+checkpoint is approved for controller use. Further adaptive or residual work
+must remain opt-in research and must beat the same paired multi-seed baseline
+before this decision changes.
+
+The measured-`d_j` PPO-gating design is separate from the failed acceleration-
+residual checkpoints below. It completed three independent 600k-step runs and
+50 unseen paired 50-second episodes per seed. All three passed its gate: zero
+safety terminations, non-worse mean position/attitude/cable metrics, and at
+least 50% paired wins for every metric. The analytical augmentation is
+accepted; the nominal geometric controller remains the controller and fallback.
+This does not constitute Isaac/PhysX or hardware validation.
+
+The next-fidelity causal-UDE candidate removes direct `d_j` access and estimates
+disturbance from 40 ms delayed, noisy payload/cable kinematics with 2%
+measurement dropout. Its full three-seed validation is complete. Seeds `17`,
+`29`, and `43` each trained for 600,000 steps and passed the unchanged gate on
+50 paired unseen 50-second episodes: zero terminations, position changes of
+`-0.229%` to `-0.263%`, attitude changes of `-13.58%` to `-15.86%`, and cable
+changes of `-17.84%` to `-20.49%`. Position wins were `90-94%`, attitude wins
+were `88-92%`, and cable wins were `100%`. The estimator-based bounded gate is
+therefore accepted for the analytical synthetic-sensor model, but not for
+Isaac/PhysX, flight-computer timing, or hardware.
+
+The non-reduced physical-realization gate is rejected at its current fidelity.
+Its nominal
+orbit is stable, but the geometric fallback leaves the recovered-lift safe
+cone under the original 10% payload uncertainty on two of five unseen seeds.
+The measured boundary on those hard seeds is survival at 2% and failure at
+5%. At 2%, the first physical-specific 8,192-step PPO probe improved position
+but regressed attitude and cable length. A second 8,192-step probe separated
+transverse and parallel `d_j` gates and used exact fallback for all nonpositive
+actions; it learned a mean gate of only `4.12e-5` and still missed the paired
+win-rate/non-regression requirement. Both had zero terminations. No long run is
+authorized by these results. The 5-10% cases remain controller robustness
+tests; do not weaken their termination threshold or use PPO training to
+conceal baseline failure. Stabilize the geometric realization over the 10%
+payload mass/inertia distribution before another physical PPO candidate.
+
 ## Objective
 
 Determine whether residual PPO improves the nominal geometric controller over
@@ -78,12 +120,12 @@ translational excitation on this trajectory (the same asymmetry that made
 `env.py`'s `RewardWeights` now penalizes the linear and angular residual halves
 independently (`action_linear`/`action_angular`,
 `action_rate_linear`/`action_rate_angular`), the attitude tracking weight is
-raised `1.0 -> 4.0`, and `--angular-residual-limit` is cut `0.5 -> 0.15` so the
+raised `1.0 -> 4.0`, and `--angular-residual-limit` was cut `0.5 -> 0.15` so the
 policy has much less authority to swing payload attitude. `run_attitude_fix.sh`
-reruns the identical three-seed/600k-step/paired-50-episode protocol with these
-settings under `train_out/geometric_residual_ppo_attitude_fix_seed<seed>/` and
-the acceptance criteria above unchanged. Do not claim a result until that
-aggregate paired evaluation completes.
+ran the identical three-seed/600k-step/paired-50-episode protocol with these
+settings under `train_out/geometric_residual_ppo_attitude_fix_seed<seed>/`, with
+the acceptance criteria above unchanged. The completed result is recorded
+below.
 
 ## Attitude-weighted redesign result: still FAILED, but the gap shrank ~7-8x
 
@@ -104,8 +146,8 @@ attitude on a single episode, it has just stopped losing by as much. This is
 consistent with the residual still being a lumped, undifferentiated corrector
 for the rotation channel rather than one that knows *why* attitude is off
 (mass vs. inertia vs. nothing). Do not keep tuning the attitude weight/angular
-limit as a free parameter search; the next step should feed the policy an
-explicit fast parametric estimate (mass/inertia, in the spirit of
-`automatica_simulation`'s `structured_adaptive.py`) as an auxiliary
-observation rather than asking PPO to disentangle it from scalar reward
-alone.
+limit as a free parameter search. Retain the nominal geometric tracking
+controller. If residual PPO is revisited as a separate research task, first
+provide an explicit fast parametric estimate (mass/inertia, in the spirit of
+`automatica_simulation`'s `structured_adaptive.py`) as an auxiliary observation
+and rerun the unchanged gate.

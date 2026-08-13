@@ -17,6 +17,48 @@ The analytical systems are staged research plants and stay under
 `getting-started/rl/simplified_slung/`. The fixed-length and X650 systems use
 PhysX for ground-truth integration.
 
+The separate analytical multi-UAV experiments under
+`simplified_slung/geometric_residual_ppo/` do not add an approved PPO system to
+this table. The current multi-UAV controller is the nominal geometric tracking
+controller. Both completed three-seed residual-PPO protocols failed their
+paired acceptance gate because payload attitude was worse on every seed; do not
+deploy or present those residual checkpoints as validated controllers.
+
+The newer measured-`d_j` design keeps that geometric controller intact and lets
+PPO gate only filtered, rate-limited disturbance compensation capped at 50%.
+All three independent 600k-step runs passed 50 paired unseen 50-second
+episodes: zero safety terminations, position RMS `0.24-0.27%` lower, attitude
+error `13.8-16.6%` lower, and cable-length RMS `17.5-19.9%` lower. This validates
+the augmentation only in the analytical plant; it is not an Isaac/PhysX or
+hardware result. Reproduction commands and metrics are in
+`simplified_slung/geometric_residual_ppo/README.md`.
+
+A causal velocity-only UDE candidate now estimates `d_j` from 40 ms delayed,
+noisy payload/cable kinematics with 2% dropout and feeds it through the same
+bounded gate. Its 16,384-step probe passed five paired 50-second episodes with
+zero terminations and changed position, attitude, and cable-length error by
+`-0.349%`, `-18.12%`, and `-22.22%`. The full seeds `17/29/43` validation then
+passed all 50-paired-episode gates with zero terminations: position improved
+`0.229-0.263%`, attitude `13.58-15.86%`, and cable length `17.84-20.49%`.
+Artifacts are under `train_out/dj_ude_gated_ppo_validation_seed<seed>/`, with
+the aggregate verdict in `train_out/dj_ude_gated_ppo_validation_summary.md`.
+This accepts the estimator-based bounded gate only for the analytical
+synthetic-sensor model, not Isaac/PhysX, flight-computer timing, or hardware.
+
+The next `ude-physical` research gate reconnects recovered per-UAV lift and
+SO(3) attitude dynamics. Its nominal orbit is stable, but two hard seeds
+survive only through 2% payload uncertainty and fail from 5% upward. The
+accepted control-affine policy is safe zero-shot at 2% but fails the
+performance gate (`-1.484%` position, `+0.185%` attitude, `+6.497%` cable).
+The first 2%-uncertainty physical-specific probe also failed: position improved
+`2.763%`, but attitude and cable RMSE worsened `0.514%` and `7.753%`. A second
+probe split transverse and parallel `d_j` gates and learned to opt out (mean
+gate `4.12e-5`), producing no meaningful improvement and failing the paired
+win-rate gate. Artifacts are under `train_out/dj_ude_physical_ppo_probe1/` and
+`train_out/dj_ude_physical_channels_ppo_probe1/`. Do not run a long physical
+PPO until the geometric fallback is robust over the original 10% payload
+mass/inertia distribution. This remains analytical, not Isaac/PhysX evidence.
+
 ## Common setup
 
 The validated stack is Python 3.11, Isaac Sim 5.1, and Isaac Lab 2.3.2 on a

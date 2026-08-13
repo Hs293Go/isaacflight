@@ -137,3 +137,142 @@ def test_full_environment_enforces_applied_hover_relative_bounds():
             & (tension <= (1.0 + cfg.tension_variation) * cfg.gravity + 1e-6)
         ).all()
     )
+
+
+def test_muav_hover_reference_is_an_equilibrium():
+    muav_spec = importlib.util.spec_from_file_location(
+        "muav_dynamics", _DIR / "muav_dynamics.py"
+    )
+    assert muav_spec is not None and muav_spec.loader is not None
+    muav = importlib.util.module_from_spec(muav_spec)
+    sys.modules[muav_spec.name] = muav
+    muav_spec.loader.exec_module(muav)
+
+    cfg = muav.MuavModelCfg(trajectory="hover")
+    t = torch.zeros(8)
+    ref = muav.reference(t, cfg)
+    deriv = muav.dynamics(ref.state, ref.control, cfg)
+    assert torch.allclose(
+        deriv["cable_velocity_dot"],
+        torch.zeros_like(deriv["cable_velocity_dot"]),
+        atol=1e-6,
+    )
+    assert torch.allclose(
+        deriv["payload_velocity_dot"],
+        torch.zeros_like(deriv["payload_velocity_dot"]),
+        atol=1e-6,
+    )
+    assert torch.allclose(
+        deriv["payload_omega_dot"],
+        torch.zeros_like(deriv["payload_omega_dot"]),
+        atol=1e-6,
+    )
+
+
+def test_muav_reference_respects_ccm_circle_convention():
+    muav_spec = importlib.util.spec_from_file_location(
+        "muav_dynamics_circle", _DIR / "muav_dynamics.py"
+    )
+    assert muav_spec is not None and muav_spec.loader is not None
+    muav = importlib.util.module_from_spec(muav_spec)
+    sys.modules[muav_spec.name] = muav
+    muav_spec.loader.exec_module(muav)
+
+    cfg = muav.MuavModelCfg(trajectory="circular")
+    ref = muav.reference(torch.tensor([0.0]), cfg)
+    st = muav.unpack_state(ref.state)
+    ctrl = muav.unpack_control(ref.control)
+    assert torch.allclose(
+        st["payload_position"][0],
+        torch.tensor([cfg.radius, 0.0, 0.0]),
+        atol=1e-6,
+    )
+    assert torch.allclose(
+        st["rotation"][0],
+        torch.eye(3),
+        atol=1e-6,
+    )
+    assert bool((ctrl["tension_specific"] > 0.0).all())
+
+
+def test_muav_env_step_stays_finite_at_zero_action():
+    muav_env_spec = importlib.util.spec_from_file_location(
+        "muav_env", _DIR / "muav_env.py"
+    )
+    assert muav_env_spec is not None and muav_env_spec.loader is not None
+    muav_env = importlib.util.module_from_spec(muav_env_spec)
+    sys.modules[muav_env_spec.name] = muav_env
+    muav_env_spec.loader.exec_module(muav_env)
+
+    muav_dyn_spec = importlib.util.spec_from_file_location(
+        "muav_dynamics_env", _DIR / "muav_dynamics.py"
+    )
+    assert muav_dyn_spec is not None and muav_dyn_spec.loader is not None
+    muav_dyn = importlib.util.module_from_spec(muav_dyn_spec)
+    sys.modules[muav_dyn_spec.name] = muav_dyn
+    muav_dyn_spec.loader.exec_module(muav_dyn)
+
+    env = muav_env.MuavSlungEnv(16, "cpu", muav_dyn.MuavModelCfg())
+    obs, reward, done, extras = env.step(torch.zeros(16, 9))
+    assert obs["policy"].shape[0] == 16
+    assert torch.isfinite(reward).all()
+    assert torch.isfinite(extras["payload_err"]).all()
+    assert not bool(done.all())
+
+
+def test_muav_policy_control_is_reference_independent():
+    muav_env_spec = importlib.util.spec_from_file_location(
+        "muav_env_direct", _DIR / "muav_env.py"
+    )
+    assert muav_env_spec is not None and muav_env_spec.loader is not None
+    muav_env = importlib.util.module_from_spec(muav_env_spec)
+    sys.modules[muav_env_spec.name] = muav_env
+    muav_env_spec.loader.exec_module(muav_env)
+
+    muav_dyn_spec = importlib.util.spec_from_file_location(
+        "muav_dynamics_direct", _DIR / "muav_dynamics.py"
+    )
+    assert muav_dyn_spec is not None and muav_dyn_spec.loader is not None
+    muav_dyn = importlib.util.module_from_spec(muav_dyn_spec)
+    sys.modules[muav_dyn_spec.name] = muav_dyn
+    muav_dyn_spec.loader.exec_module(muav_dyn)
+
+    env = muav_env.MuavSlungEnv(2, "cpu", muav_dyn.MuavModelCfg())
+    action = torch.tensor(
+        [
+            [0.3, -0.2, 0.1, -0.4, 0.2, -0.1, -0.5, 0.0, 0.5],
+            [0.3, -0.2, 0.1, -0.4, 0.2, -0.1, -0.5, 0.0, 0.5],
+        ]
+    )
+    env.time[:] = torch.tensor([0.0, 7.0])
+    control = env._policy_control(action)
+    assert torch.allclose(control[0], control[1], atol=1e-6)
+
+
+def test_muav_reset_curriculum_scale_ramps_up():
+    muav_env_spec = importlib.util.spec_from_file_location(
+        "muav_env_curriculum", _DIR / "muav_env.py"
+    )
+    assert muav_env_spec is not None and muav_env_spec.loader is not None
+    muav_env = importlib.util.module_from_spec(muav_env_spec)
+    sys.modules[muav_env_spec.name] = muav_env
+    muav_env_spec.loader.exec_module(muav_env)
+
+    muav_dyn_spec = importlib.util.spec_from_file_location(
+        "muav_dynamics_curriculum", _DIR / "muav_dynamics.py"
+    )
+    assert muav_dyn_spec is not None and muav_dyn_spec.loader is not None
+    muav_dyn = importlib.util.module_from_spec(muav_dyn_spec)
+    sys.modules[muav_dyn_spec.name] = muav_dyn
+    muav_dyn_spec.loader.exec_module(muav_dyn)
+
+    cfg = muav_dyn.MuavModelCfg(
+        reset_curriculum_initial_scale=0.1,
+        reset_curriculum_env_steps=100,
+    )
+    env = muav_env.MuavSlungEnv(4, "cpu", cfg)
+    assert abs(env._reset_noise_scale() - 0.1) < 1e-6
+    env.total_env_steps = 50
+    assert abs(env._reset_noise_scale() - 0.55) < 1e-6
+    env.total_env_steps = 200
+    assert abs(env._reset_noise_scale() - 1.0) < 1e-6
